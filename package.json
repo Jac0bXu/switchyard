@@ -1,0 +1,15 @@
+{
+  "name": "switchyard",
+  "version": "0.1.0",
+  "description": "A self-hosted project coordinator that runs OpenCode agents in parallel threads, on any of your computers",
+  "license": "MIT",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "bin": { "switchyard": "src/main.js" },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "dependencies": { "@opencode/cli": "2.6.6" }
+}

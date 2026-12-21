@@ -1,0 +1,680 @@
+import { EventEmitter } from "node:events"
+import path from "node:path"
+import { Machine, MachineError } from "./machine.js"
+import { newID } from "./store.js"
+import {
+  COORDINATOR_PERMISSIONS,
+  projectContext,
+  threadBrief,
+  threadPermissions,
+  threadReport,
+} from "./prompts.js"
+
+export class UserError extends Error {
+  constructor(message, status = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+const RUNNING = new Set(["working", "waiting"])
+const OUTCOME = { succeeded: "review", failed: "failed", interrupted: "stopped" }
+const now = () => Date.now()
+
+const requireText = (value, label, max) => {
+  if (typeof value !== "string" || !value.trim()) throw new UserError(`${label} is required`)
+  if (value.length > max) throw new UserError(`${label} is too long (limit ${max} characters)`)
+  return value.trim()
+}
+
+export const parseModel = (ref) => {
+  if (!ref) return undefined
+  const match = /^([^/#]+)\/([^#]+)(?:#(.+))?$/.exec(ref)
+  if (!match) throw new UserError(`Model "${ref}" must look like provider/model, for example opencode-go/kimi-k3`)
+  return { providerID: match[1], id: match[2], ...(match[3] ? { variant: match[3] } : {}) }
+}
+
+export const lastText = (messages) => {
+  // Newest first. Only the text of the final assistant message is the report.
+  const last = messages.find((m) => m.type === "assistant" && m.content.some((c) => c.type === "text" && c.text.trim()))
+  return last ? last.content.filter((c) => c.type === "text").map((c) => c.text).join("\n").trim() : ""
+}
+
+/**
+ * Projects, threads and the coordinator. Events: "state" (anything listed by snapshot() changed),
+ * "messages" (a conversation changed) and "delta" (streamed text).
+ */
+export class Hub extends EventEmitter {
+  constructor({ store, local, defaults }) {
+    super()
+    this.setMaxListeners(0)
+    this.store = store
+    this.local = local
+    this.defaults = defaults
+    this.machines = new Map([[local.id, local]])
+    for (const m of store.data.machines) this.machines.set(m.id, new Machine(m))
+    this.permissions = new Map()
+    this.locks = new Map()
+  }
+
+  get projects() {
+    return this.store.data.projects
+  }
+  get threads() {
+    return this.store.data.threads
+  }
+
+  start() {
+    for (const machine of this.machines.values()) this.watch(machine)
+    this.timer = setInterval(() => {
+      for (const m of this.machines.values()) if (m.online) this.reconcile(m)
+    }, 30_000)
+    this.timer.unref()
+  }
+
+  stop() {
+    clearInterval(this.timer)
+    for (const m of this.machines.values()) m.stop()
+  }
+
+  watch(machine) {
+    machine.listen({
+      onChange: () => this.emit("state"),
+      onConnect: () => this.reconcile(machine),
+      onEvent: (event) => this.onEvent(machine, event),
+    })
+  }
+
+  changed() {
+    this.store.save()
+    this.emit("state")
+  }
+
+  /** Runs work on one key strictly in order, so events and requests never interleave on a thread. */
+  serial(key, work) {
+    const run = (this.locks.get(key) ?? Promise.resolve()).then(work)
+    const tail = run.catch(() => {})
+    this.locks.set(key, tail)
+    tail.then(() => this.locks.get(key) === tail && this.locks.delete(key))
+    return run
+  }
+
+  project(id) {
+    const found = this.projects.find((p) => p.id === id)
+    if (!found) throw new UserError("Project not found", 404)
+    return found
+  }
+
+  thread(id, projectID) {
+    const found = this.threads.find((t) => t.id === id && (!projectID || t.projectID === projectID))
+    if (!found) throw new UserError(`Thread ${id} not found`, 404)
+    return found
+  }
+
+  machine(id) {
+    const found = this.machines.get(id)
+    if (!found) throw new UserError(`Machine ${id} not found`, 404)
+    return found
+  }
+
+  snapshot() {
+    return {
+      projects: this.projects,
+      threads: this.threads.map(({ brief, reported, ...t }) => t),
+      machines: [...this.machines.values()].map((m) => ({
+        id: m.id,
+        name: m.name,
+        url: m.id === "local" ? null : m.url,
+        online: m.online,
+        error: m.error,
+      })),
+      permissions: [...this.permissions.values()],
+      defaults: this.defaults,
+    }
+  }
+
+  // --- machines ---
+
+  async addMachine({ name, url, password, headers }) {
+    let parsed
+    try {
+      parsed = new URL(requireText(url, "Address", 500))
+    } catch (error) {
+      throw error instanceof UserError ? error : new UserError("Address must be a full URL")
+    }
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)
+    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback))
+      throw new UserError("Use an https:// address. Plain http is only allowed for localhost, for example an SSH tunnel.")
+    if (headers && (typeof headers !== "object" || Object.values(headers).some((v) => typeof v !== "string")))
+      throw new UserError("Headers must be an object of strings")
+    const record = {
+      id: newID("mac"),
+      name: requireText(name, "Name", 80),
+      url: parsed.origin + parsed.pathname.replace(/\/+$/, ""),
+      password: requireText(password, "Password", 500),
+      headers: headers ?? {},
+    }
+    const machine = new Machine(record)
+    await machine.info()
+    this.store.data.machines.push(record)
+    this.machines.set(record.id, machine)
+    this.watch(machine)
+    this.changed()
+    return { id: record.id }
+  }
+
+  removeMachine(id) {
+    if (id === "local") throw new UserError("The local machine cannot be removed")
+    const machine = this.machine(id)
+    if (this.threads.some((t) => t.machineID === id && (RUNNING.has(t.status) || t.status === "queued")))
+      throw new UserError("Stop this machine's running threads first")
+    if (this.projects.some((p) => p.machineID === id)) throw new UserError("A project still uses this machine")
+    machine.stop()
+    this.machines.delete(id)
+    this.store.data.machines = this.store.data.machines.filter((m) => m.id !== id)
+    this.changed()
+  }
+
+  // --- projects ---
+
+  settings(input, current) {
+    const next = { ...current }
+    if (input.name !== undefined) next.name = requireText(input.name, "Name", 120)
+    if (input.instructions !== undefined) {
+      if (typeof input.instructions !== "string" || input.instructions.length > 16_000)
+        throw new UserError("Instructions are limited to 16,000 characters")
+      next.instructions = input.instructions
+    }
+    for (const key of ["coordinatorModel", "threadModel"])
+      if (input[key] !== undefined) {
+        parseModel(input[key])
+        next[key] = input[key]
+      }
+    if (input.approval !== undefined) {
+      if (!["ask", "auto"].includes(input.approval)) throw new UserError("Approval must be ask or auto")
+      next.approval = input.approval
+    }
+    if (input.maxThreads !== undefined) {
+      const n = Number(input.maxThreads)
+      if (!Number.isInteger(n) || n < 1 || n > 20) throw new UserError("Threads at once must be between 1 and 20")
+      next.maxThreads = n
+    }
+    return next
+  }
+
+  async createProject(input) {
+    const project = this.settings(
+      { ...this.defaults, ...input },
+      { id: newID("prj"), instructions: "", memory: [], budgetUsed: 0, created: now() },
+    )
+    project.machineID = input.machineID ?? "local"
+    const directory = requireText(input.directory, "Folder", 1000)
+    if (!path.posix.isAbsolute(directory)) throw new UserError("Folder must be an absolute path on the chosen machine")
+    // Confirms the folder exists there before anything is saved.
+    project.directory = (await this.machine(project.machineID).location(directory)).directory
+    const session = await this.local.createSession({
+      title: `Coordinator: ${project.name}`,
+      agent: "coordinator",
+      model: parseModel(project.coordinatorModel),
+      location: { directory: this.local.dir },
+      permissions: COORDINATOR_PERMISSIONS,
+      metadata: { switchyard: { project: project.id } },
+    })
+    project.sessionID = session.id
+    await this.syncContext(project)
+    this.projects.push(project)
+    this.changed()
+    return { id: project.id }
+  }
+
+  async updateProject(id, input) {
+    const project = this.project(id)
+    const next = this.settings(input, project)
+    const modelChanged = next.coordinatorModel !== project.coordinatorModel
+    Object.assign(project, next)
+    if (modelChanged && project.coordinatorModel)
+      await this.local.call("POST", `/api/session/${project.sessionID}/model`, {
+        body: { model: parseModel(project.coordinatorModel) },
+      })
+    await this.syncContext(project)
+    this.changed()
+    this.pump(project)
+  }
+
+  /** Forgets the project here. Folders, branches and OpenCode's own session history are left alone. */
+  removeProject(id) {
+    const project = this.project(id)
+    if (this.threads.some((t) => t.projectID === id && RUNNING.has(t.status)))
+      throw new UserError("Stop this project's running threads first")
+    this.store.data.projects = this.projects.filter((p) => p !== project)
+    this.store.data.threads = this.threads.filter((t) => t.projectID !== id)
+    this.changed()
+  }
+
+  syncContext(project) {
+    return this.local.setInstructions(project.sessionID, "project", projectContext(project))
+  }
+
+  async say(projectID, text) {
+    const project = this.project(projectID)
+    const message = requireText(text, "Message", 100_000)
+    // Each message from the user renews what the coordinator may do on its own.
+    const sent = await this.local.prompt(project.sessionID, this.local.dir, { text: message })
+    project.budgetUsed = 0
+    project.budgetMark = sent?.data?.id
+    this.changed()
+    this.emit("messages", { sessionID: project.sessionID })
+  }
+
+  async forget(projectID, memoryID) {
+    const project = this.project(projectID)
+    project.memory = project.memory.filter((m) => m.id !== memoryID)
+    await this.syncContext(project)
+    this.changed()
+  }
+
+  // --- threads ---
+
+  startThread(projectID, input) {
+    const project = this.project(projectID)
+    const machineID = input.machine || project.machineID
+    const machine = this.machine(machineID)
+    if (machineID !== project.machineID && !input.directory)
+      throw new UserError(`Give the project's folder on "${machine.name}" too, because it can differ between machines`)
+    if (input.directory && !path.posix.isAbsolute(input.directory)) throw new UserError("Folder must be an absolute path")
+    const model = input.model || project.threadModel
+    parseModel(model)
+    const thread = {
+      id: newID("thr"),
+      projectID,
+      machineID,
+      title: requireText(input.title, "Title", 120),
+      brief: requireText(input.brief, "Brief", 100_000),
+      base: input.directory || project.directory,
+      model,
+      status: "queued",
+      isolated: false,
+      created: now(),
+      updated: now(),
+    }
+    this.threads.push(thread)
+    this.changed()
+    this.pump(project)
+    return thread
+  }
+
+  /** Starts queued threads while the project has free slots. */
+  pump(project) {
+    const mine = this.threads.filter((t) => t.projectID === project.id)
+    let free = project.maxThreads - mine.filter((t) => RUNNING.has(t.status)).length
+    for (const thread of mine) {
+      if (free <= 0) return
+      if (thread.status !== "queued") continue
+      free--
+      this.set(thread, { status: "working" })
+      this.serial(thread.id, () => this.launch(project, thread)).catch((error) => this.fail(project, thread, error))
+    }
+  }
+
+  async launch(project, thread) {
+    if (thread.status !== "working") return
+    const machine = this.machine(thread.machineID)
+    if (!thread.sessionID) {
+      let directory = thread.base
+      // Before the folder has loaded, OpenCode reports a git repository as a plain folder, and the thread would
+      // then work in the user's own checkout.
+      await machine.ready(directory)
+      if ((await machine.vcs(directory))?.provider === "git") {
+        const { project: repo } = await machine.location(directory)
+        thread.branch = `switchyard/${thread.id.slice(4)}`
+        directory = (
+          await machine.createWorktree({
+            projectID: repo.id,
+            from: thread.base,
+            name: thread.id.replace("_", "-"),
+          })
+        ).directory
+        thread.isolated = true
+      }
+      thread.directory = directory
+      const session = await machine.createSession({
+        title: thread.title,
+        agent: "build",
+        model: parseModel(thread.model),
+        location: { directory },
+        permissions: threadPermissions(project.approval),
+        metadata: { switchyard: { project: project.id, thread: thread.id } },
+      })
+      if (thread.isolated) {
+        // New worktrees have no branch. The name is generated here, so it is safe in a command.
+        await machine.shell(session.id, `git switch -c ${thread.branch}`)
+        await this.confirmBranch(machine, thread)
+      }
+      await machine.setInstructions(session.id, "project", projectContext(project))
+      thread.sessionID = session.id
+      this.changed()
+    }
+    // Stop may have been pressed while the worktree was being made.
+    if (thread.status !== "working") return
+    thread.prompted = now()
+    await machine.prompt(thread.sessionID, thread.directory, { text: thread.pending ?? threadBrief(thread) })
+    delete thread.pending
+    this.changed()
+  }
+
+  async confirmBranch(machine, thread) {
+    for (let i = 0; i < 40; i++) {
+      if ((await machine.vcs(thread.directory))?.branch?.current === thread.branch) return
+      await new Promise((r) => setTimeout(r, 250))
+    }
+    throw new Error(`Could not create the branch ${thread.branch}`)
+  }
+
+  fail(project, thread, error) {
+    console.error(`Thread ${thread.id}:`, error.message)
+    this.set(thread, { status: "failed", report: `The thread could not run: ${error.message}` })
+    this.report(project, thread)
+    this.pump(project)
+  }
+
+  set(thread, patch) {
+    Object.assign(thread, patch, { updated: now() })
+    this.changed()
+  }
+
+  async messageThread(id, text) {
+    const thread = this.thread(id)
+    const project = this.project(thread.projectID)
+    const message = requireText(text, "Message", 100_000)
+    return this.serial(id, async () => {
+      if (RUNNING.has(thread.status) && thread.sessionID) {
+        thread.prompted = now()
+        await this.machine(thread.machineID).prompt(thread.sessionID, thread.directory, { text: message })
+        this.changed()
+      } else if (!thread.sessionID) {
+        // It has not started yet, so the message becomes part of the brief.
+        thread.brief += `\n\n${message}`
+        this.set(thread, { status: "queued" })
+      } else {
+        thread.pending = thread.pending ? `${thread.pending}\n\n${message}` : message
+        this.set(thread, { status: "queued" })
+      }
+      this.pump(project)
+      this.emit("messages", { sessionID: thread.sessionID })
+      return thread
+    })
+  }
+
+  async stopThread(id) {
+    const thread = this.thread(id)
+    if (thread.status === "queued") delete thread.pending
+    if (thread.status === "queued" || RUNNING.has(thread.status)) this.set(thread, { status: "stopped" })
+    this.clearPermissions(thread.sessionID)
+    if (thread.sessionID) await this.machine(thread.machineID).interrupt(thread.sessionID)
+    this.emit("state")
+    this.pump(this.project(thread.projectID))
+    return thread
+  }
+
+  resolveThread(id) {
+    const thread = this.thread(id)
+    if (RUNNING.has(thread.status) || thread.status === "queued")
+      throw new UserError("This thread is still running. Stop it first.")
+    this.set(thread, { status: "resolved" })
+    return thread
+  }
+
+  async decide(threadID, requestID, decision) {
+    if (!["once", "always", "reject"].includes(decision)) throw new UserError("Unknown decision")
+    const thread = this.thread(threadID)
+    if (this.permissions.get(requestID)?.threadID !== threadID) throw new UserError("That request is no longer open", 404)
+    await this.machine(thread.machineID).replyPermission(thread.sessionID, requestID, { decision })
+    this.answered(requestID)
+  }
+
+  answered(requestID) {
+    const request = this.permissions.get(requestID)
+    if (!request) return
+    this.permissions.delete(requestID)
+    const thread = this.threads.find((t) => t.id === request.threadID)
+    const more = [...this.permissions.values()].some((p) => p.threadID === request.threadID)
+    if (thread?.status === "waiting" && !more) this.set(thread, { status: "working" })
+    else this.emit("state")
+  }
+
+  clearPermissions(sessionID) {
+    for (const [id, p] of this.permissions) if (p.sessionID === sessionID) this.permissions.delete(id)
+  }
+
+  // --- events from machines ---
+
+  onEvent(machine, event) {
+    const { type, data } = event
+    const sessionID = data?.sessionID
+    if (!sessionID) return
+    const thread = this.threads.find((t) => t.sessionID === sessionID && t.machineID === machine.id)
+    const coordinator = machine === this.local && this.projects.find((p) => p.sessionID === sessionID)
+    if (!thread && !coordinator) return
+
+    if (type === "session.text.delta")
+      return this.emit("delta", { sessionID, messageID: data.assistantMessageID, ordinal: data.ordinal, text: data.delta })
+    if (type === "permission.asked") return thread && this.asked(thread, data)
+    if (type === "permission.replied") return this.answered(data.requestID)
+    if (type.startsWith("session.execution.")) {
+      if (coordinator) {
+        coordinator.busy = type.endsWith("started")
+        if (type.endsWith("failed")) coordinator.error = data.error?.message ?? "The coordinator failed"
+        else if (coordinator.busy) coordinator.error = null
+        this.emit("state")
+      } else if (type.endsWith("started")) {
+        // Someone may continue the session from OpenCode's own interface.
+        if (!RUNNING.has(thread.status) && thread.status !== "stopped") this.set(thread, { status: "working" })
+      } else this.settle(thread, OUTCOME[type.split(".").pop()], data.error)
+    }
+    this.emit("messages", { sessionID })
+  }
+
+  asked(thread, request) {
+    this.permissions.set(request.id, {
+      id: request.id,
+      threadID: thread.id,
+      sessionID: thread.sessionID,
+      action: request.action,
+      resources: request.resources,
+      save: request.save ?? [],
+      message: request.message,
+    })
+    if (thread.status === "working") this.set(thread, { status: "waiting" })
+    else this.emit("state")
+  }
+
+  /** Records how a thread ended and tells the coordinator, once per finished turn. */
+  settle(thread, status, error) {
+    return this.serial(thread.id, async () => {
+      if (!this.threads.includes(thread)) return
+      const machine = this.machine(thread.machineID)
+      const messages = await machine.messages(thread.sessionID, 50)
+      const mark = messages.find((m) => m.type === "idle") ?? messages.find((m) => m.type === "assistant")
+      // Without a mark nothing has run yet, so there is no success to report.
+      if (mark ? mark.id === thread.reported : status === "review") return
+      if (mark) thread.reported = mark.id
+      this.clearPermissions(thread.sessionID)
+      const project = this.project(thread.projectID)
+      const stoppedByUser = thread.status === "stopped" && status === "stopped"
+      const detail = error?.message ?? mark?.error?.message
+      const text = [lastText(messages), status === "failed" && detail && `Error: ${detail}`].filter(Boolean).join("\n\n")
+      this.set(thread, { status, report: text })
+      if (!stoppedByUser) await this.report(project, thread)
+      this.pump(project)
+    }).catch((e) => console.error(`Could not settle thread ${thread.id}:`, e.message))
+  }
+
+  async report(project, thread) {
+    try {
+      await this.local.prompt(project.sessionID, this.local.dir, {
+        text: threadReport(thread, thread.report ?? ""),
+        delivery: "queue",
+        metadata: { switchyard: { report: thread.id, title: thread.title, status: thread.status } },
+      })
+      this.emit("messages", { sessionID: project.sessionID })
+    } catch (error) {
+      console.error(`Could not deliver the report of ${thread.id}:`, error.message)
+    }
+  }
+
+  /** Catches up on whatever happened while a machine's event stream was down. */
+  async reconcile(machine) {
+    try {
+      const active = await machine.active()
+      if (machine === this.local)
+        for (const project of this.projects) project.busy = Boolean(active[project.sessionID])
+      for (const thread of this.threads.filter((t) => t.machineID === machine.id && RUNNING.has(t.status))) {
+        if (!thread.sessionID) {
+          // The hub restarted before the thread got a session.
+          if (!this.locks.has(thread.id)) this.set(thread, { status: "queued" })
+          continue
+        }
+        if (active[thread.sessionID]) {
+          for (const request of await machine.permissions(thread.sessionID))
+            if (!this.permissions.has(request.id)) this.asked(thread, request)
+          continue
+        }
+        const messages = await machine.messages(thread.sessionID, 50)
+        const idle = messages.findIndex((m) => m.type === "idle")
+        const user = messages.findIndex((m) => m.type === "user")
+        if (idle >= 0 && (user < 0 || idle < user)) await this.settle(thread, OUTCOME[messages[idle].outcome])
+        // Give a prompt that was just sent time to start.
+        else if (now() - (thread.prompted ?? 0) > 60_000) await this.settle(thread, "stopped")
+      }
+      for (const project of this.projects) this.pump(project)
+      this.emit("state")
+    } catch (error) {
+      console.error(`Could not catch up with ${machine.name}:`, error.message)
+    }
+  }
+
+  /** True if the user wrote again outside this app, for example from an OpenCode app. Renews the budget. */
+  async heardFromUser(project) {
+    const messages = await this.local.messages(project.sessionID, 100)
+    const last = messages.find((m) => m.type === "user" && !m.metadata?.switchyard)
+    if (!last || last.id === project.budgetMark) return false
+    project.budgetMark = last.id
+    project.budgetUsed = 0
+    return true
+  }
+
+  // --- voice ---
+
+  async transcribe(audio) {
+    if (typeof audio !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(audio)) throw new UserError("No audio was recorded")
+    const model = parseModel(this.defaults.voiceModel)
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return { text: (await this.local.transcribe(model, audio)).trim() }
+      } catch (error) {
+        // OpenCode loads its model list on the first request, and that request can arrive too early.
+        if (attempt >= 10 || !/model not found/i.test(error.message)) throw error
+        await new Promise((r) => setTimeout(r, 500))
+      }
+    }
+  }
+
+  // --- tools the coordinator can call ---
+
+  async tool(sessionID, name, input) {
+    const project = this.projects.find((p) => p.sessionID === sessionID)
+    if (!project) throw new UserError("Only a project coordinator can use this tool", 403)
+    const tool = TOOLS[name]
+    if (!tool) throw new UserError(`Unknown tool ${name}`, 404)
+    if (tool.costs) {
+      if (project.budgetUsed >= this.defaults.budget && !(await this.heardFromUser(project)))
+        throw new UserError(
+          `You have started or messaged threads ${project.budgetUsed} times since the user last wrote. Summarize where things stand and ask the user whether to continue.`,
+        )
+      project.budgetUsed++
+    }
+    return tool.run.call(this, project, input ?? {})
+  }
+}
+
+const describe = (t) => ({ id: t.id, title: t.title, status: t.status, machine: t.machineID, model: t.model, branch: t.branch })
+
+const TOOLS = {
+  list_threads: {
+    run(project, { include_resolved }) {
+      return this.threads
+        .filter((t) => t.projectID === project.id && (include_resolved || t.status !== "resolved"))
+        .map(describe)
+    },
+  },
+  start_thread: {
+    costs: true,
+    run(project, input) {
+      return describe(this.startThread(project.id, input))
+    },
+  },
+  message_thread: {
+    costs: true,
+    async run(project, { thread_id, message }) {
+      this.thread(thread_id, project.id)
+      return describe(await this.messageThread(thread_id, message))
+    },
+  },
+  read_thread: {
+    async run(project, { thread_id }) {
+      const thread = this.thread(thread_id, project.id)
+      if (!thread.sessionID) return { ...describe(thread), messages: [] }
+      const messages = await this.machine(thread.machineID).messages(thread.sessionID, 40)
+      const lines = messages
+        .reverse()
+        .flatMap((m) =>
+          m.type === "user"
+            ? [`[to thread] ${m.text}`]
+            : m.type === "assistant"
+              ? m.content.flatMap((c) =>
+                  c.type === "text"
+                    ? [`[thread] ${c.text}`]
+                    : c.type === "tool"
+                      ? [`[tool ${c.name}: ${c.state.status}] ${JSON.stringify(c.state.input ?? {}).slice(0, 300)}`]
+                      : [],
+                )
+              : [],
+        )
+      return { ...describe(thread), transcript: lines.join("\n\n").slice(-20_000) }
+    },
+  },
+  stop_thread: {
+    async run(project, { thread_id }) {
+      this.thread(thread_id, project.id)
+      return describe(await this.stopThread(thread_id))
+    },
+  },
+  resolve_thread: {
+    run(project, { thread_id }) {
+      this.thread(thread_id, project.id)
+      return describe(this.resolveThread(thread_id))
+    },
+  },
+  list_machines: {
+    run(project) {
+      return [...this.machines.values()].map((m) => ({
+        id: m.id,
+        name: m.name,
+        online: m.online,
+        default: m.id === project.machineID,
+        ...(m.id === project.machineID ? { directory: project.directory } : {}),
+      }))
+    },
+  },
+  remember: {
+    async run(project, { text }) {
+      if (project.memory.length >= 100) throw new UserError("Memory is full. Ask the user to remove entries.")
+      project.memory.push({ id: newID("mem"), text: requireText(text, "Text", 1000), created: now() })
+      await this.syncContext(project)
+      this.changed()
+      return { saved: true }
+    },
+  },
+}
+
+export { MachineError }

@@ -1,0 +1,14 @@
+[Unit]
+Description=Switchyard
+After=network-online.target
+
+[Service]
+# Change both paths if you cloned it elsewhere.
+WorkingDirectory=%h/switchyard
+EnvironmentFile=-%h/switchyard/.env
+# Services do not read your shell profile, so name the folder that holds node if it is not a system one.
+ExecStart=/usr/bin/env node src/main.js
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

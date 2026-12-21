@@ -1,0 +1,21 @@
+# docker compose -f worker/compose.yml up -d --build
+services:
+  worker:
+    build: .
+    restart: unless-stopped
+    init: true
+    # Reachable only from this host. Put a tunnel or SSH in front to use it from elsewhere.
+    ports: ["127.0.0.1:${WORKER_PORT:-4096}:4096"]
+    environment:
+      OPENCODE_PASSWORD: ${WORKER_PASSWORD:?set WORKER_PASSWORD}
+      OPENCODE_API_KEY: ${OPENCODE_API_KEY:?set OPENCODE_API_KEY}
+    volumes:
+      - work:/work
+      - state:/home/node/.local/share/opencode
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    pids_limit: 1024
+    mem_limit: 4g
+volumes:
+  work:
+  state:

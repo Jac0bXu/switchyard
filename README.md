@@ -1,0 +1,87 @@
+# Switchyard
+
+A self-hosted take on Claude Code's projects, built on [OpenCode](https://opencode.ai). You talk to one coordinator. It splits the work into threads, runs them in parallel on your computers, reads their reports and tells you what needs you.
+
+It works with an [OpenCode Go](https://opencode.ai/docs/go/) subscription, or any other provider OpenCode supports.
+
+This is an independent project, not affiliated with Anthropic or OpenCode. It is new, and it depends on parts of OpenCode's API marked experimental, so the OpenCode version is pinned.
+
+## What it does
+
+- **Coordinator:** one long conversation per project. It can start, message, read, stop and resolve threads, and it is woken when a thread reports back.
+- **Threads:** separate OpenCode sessions. In a git repository, each gets its own worktree and branch. You can open any thread and talk to it directly.
+- **Shared context:** project instructions and memory reach the coordinator and every thread.
+- **Approvals:** by default, threads ask before running commands. Only you can approve, never the coordinator.
+- **Machines:** threads can run on this computer, another computer or a container.
+- **Voice input:** speak a message, check the text, send it.
+- **Remote control:** use it from a phone or laptop through a tunnel.
+
+## Start
+
+You need Node 22 or later and git.
+
+```bash
+git clone https://github.com/Jac0bXu/switchyard.git && cd switchyard && npm install
+```
+
+Connect your OpenCode account, either way:
+
+- Run `npx opencode`, type `/connect`, choose OpenCode and sign in.
+- Or copy `.env.example` to `.env` and set `OPENCODE_API_KEY`.
+
+```bash
+npm start
+```
+
+With a `.env` file, run `node --env-file=.env src/main.js` instead. Open http://127.0.0.1:4747 and sign in with the password it prints.
+
+## Use it from elsewhere
+
+- [Remote access](docs/remote-access.md): Cloudflare Tunnel, OpenCode apps, running as a service.
+- [Machines](docs/machines.md): run threads on another computer or in an isolated container.
+
+## Security
+
+Whoever can sign in can run commands as your user, so treat the password like an SSH key.
+
+- The server listens only on this computer unless you change that.
+- Asking before commands is a check on mistakes, not a sandbox. Threads can edit files in their folder without asking, and an approved command can do anything your user can.
+- Agents run as your user and may be able to read your OpenCode key and this app's data folder. For untrusted code, or to run without approvals, use the [container worker](docs/machines.md#a-container).
+- Threads read files and web pages that may try to steer them. Review changes before you merge.
+
+## How it works
+
+```
+browser ──> Switchyard ──> OpenCode on this computer   (coordinator, threads)
+                      └──> OpenCode on other machines  (threads)
+```
+
+Switchyard starts an OpenCode server and adds a small plugin that gives the coordinator its thread tools. It follows each machine's event stream, passes finished threads' last messages to the coordinator, and catches up after a dropped connection. Conversations stay in OpenCode; Switchyard stores only projects, threads and machines, in one JSON file.
+
+| File | Purpose |
+| --- | --- |
+| `src/hub.js` | Projects, threads, reports, coordinator tools |
+| `src/machine.js` | Everything that talks to OpenCode |
+| `src/prompts.js` | Coordinator instructions and permission rules |
+| `src/server.js` | Web server and sign-in |
+| `opencode-plugin/` | The coordinator's tools, inside OpenCode |
+| `public/` | The interface, plain JavaScript with no build step |
+
+## Limits
+
+- One user per server.
+- Threads do not merge, push or open pull requests unless you ask for it and the machine has the credentials.
+- Worktrees and branches are kept when you resolve a thread. Remove them with `git worktree remove`.
+- No scheduled tasks or file uploads yet.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests run the real OpenCode server against a scripted model, so they need no key and cost nothing.
+
+## License
+
+MIT
