@@ -89,27 +89,31 @@ export class Machine {
   shell = (id, command) => this.call("POST", `/api/session/${id}/shell`, { body: { command }, timeout: 60_000 })
   vcs = async (directory) =>
     (await this.call("GET", "/api/vcs", { query: { "location[directory]": directory } })).data
-  /**
-   * Asks git itself. OpenCode's own answer is "no" until it has finished loading a folder, and a thread that believed
-   * it would work in the user's checkout. Anything but a clear answer is an error, never a "no".
-   */
-  async isRepository(directory) {
+  /** Runs one short command of our own in a folder, in a session that is deleted afterwards. */
+  async run(directory, command) {
     const session = await this.createSession({ title: "Switchyard folder check", location: { directory } })
     try {
-      await this.shell(session.id, "LC_ALL=C git rev-parse --is-inside-work-tree")
+      await this.shell(session.id, command)
       let result
       for (let i = 0; i < 80; i++) {
         result = (await this.messages(session.id, 10)).find((m) => m.type === "shell")
         if (result && result.status !== "running") break
         await sleep(125)
       }
-      const output = result?.output?.output?.trim() ?? ""
-      if (/not a git repository/.test(output)) return false
-      if (result?.exit !== 0 || output !== "true")
-        throw new MachineError(`${this.name}: could not check ${directory} with git: ${output || "no answer"}`, 502)
+      return { output: result?.output?.output?.trim() ?? "", exit: result?.exit }
     } finally {
       await this.call("DELETE", `/api/session/${session.id}`).catch(() => {})
     }
+  }
+  /**
+   * Asks git itself. OpenCode's own answer is "no" until it has finished loading a folder, and a thread that believed
+   * it would work in the user's checkout. Anything but a clear answer is an error, never a "no".
+   */
+  async isRepository(directory) {
+    const { output, exit } = await this.run(directory, "LC_ALL=C git rev-parse --is-inside-work-tree")
+    if (/not a git repository/.test(output)) return false
+    if (exit !== 0 || output !== "true")
+      throw new MachineError(`${this.name}: could not check ${directory} with git: ${output || "no answer"}`, 500)
     // Making a worktree needs OpenCode to have noticed the repository too.
     for (let i = 0; i < 80; i++) {
       if ((await this.vcs(directory))?.provider === "git") return true
@@ -163,8 +167,9 @@ export class Machine {
     return plugins.length > 0
   }
 
-  interrupt = (id) => this.call("POST", `/api/session/${id}/interrupt`)
-  active = async () => (await this.call("GET", "/api/session/active")).data
+  session = (id) => this.call("GET", `/api/session/${id}`)
+  interrupt = (id) => this.call("POST", `/api/session/${id}/interrupt`, { timeout: 8_000 })
+  active = async () => (await this.call("GET", "/api/session/active", { timeout: 10_000 })).data
   messages = async (id, limit = 100) =>
     (await this.call("GET", `/api/session/${id}/message`, { query: { limit, order: "desc" } })).data
   permissions = async (id) => (await this.call("GET", `/api/session/${id}/permission`)).data
@@ -187,7 +192,7 @@ export class Machine {
       const abort = new AbortController()
       this.abort = abort
       try {
-        if (!this.url) throw new Error("starting")
+        if (!this.url) throw new Error(this.problem ?? "starting")
         const url = new URL(`${this.url}/api/event`)
         for (const type of EVENT_TYPES) url.searchParams.append("types", type)
         const connectTimer = setTimeout(() => abort.abort(new Error("timed out")), 15_000)
@@ -278,7 +283,10 @@ export class LocalMachine extends Machine {
     // The previous one may still be shutting down after a restart.
     for (let i = 0; !(await isFree(port)); i++) {
       if (this.stopped) return
-      if (i === 20) console.error(`Port ${port} is in use, and OpenCode needs it. Stop the other program, or set SWITCHYARD_OPENCODE_PORT.`)
+      if (i === 20) {
+        this.problem = `Port ${port} is in use, perhaps by an OpenCode left over from before. Stop that program, or set SWITCHYARD_OPENCODE_PORT.`
+        console.error(this.problem)
+      }
       await sleep(500)
     }
     if (this.stopped) return
@@ -312,6 +320,7 @@ export class LocalMachine extends Machine {
       )
       if (ok) {
         this.url = url
+        this.problem = null
         setTimeout(() => (this.restarts = 0), 60_000).unref()
         return
       }

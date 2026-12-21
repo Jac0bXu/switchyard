@@ -146,6 +146,8 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
     while (failures[0] < cutoff) failures.shift()
     if (failures.length >= 10) throw new UserError("Too many attempts. Wait a minute and try again.", 429)
     const { password: given } = await readJSON(req, 10_000)
+    // Others may have failed while this one was being read.
+    if (failures.length >= 10) throw new UserError("Too many attempts. Wait a minute and try again.", 429)
     if (typeof given !== "string" || !same(given, password)) {
       failures.push(Date.now())
       throw new UserError("Wrong password", 401)

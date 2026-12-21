@@ -87,3 +87,4 @@ const quit = () => {
 }
 process.on("SIGINT", quit)
 process.on("SIGTERM", quit)
+process.on("SIGHUP", quit)
