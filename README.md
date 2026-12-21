@@ -11,7 +11,7 @@ This is an independent project, not affiliated with Anthropic or OpenCode. It is
 - **Coordinator:** one long conversation per project. It can start, message, read, stop and resolve threads, and it is woken when a thread reports back.
 - **Threads:** separate OpenCode sessions. In a git repository, each gets its own worktree and branch. You can open any thread and talk to it directly.
 - **Shared context:** project instructions and memory reach the coordinator and every thread.
-- **Approvals:** threads run commands on their own by default. Choose "Ask me first" for a project to approve each one yourself; the coordinator never can.
+- **Approvals:** in auto mode, the default, a safety check lets ordinary commands run and asks you about risky ones. Choose "Ask me first" for a project to approve each one yourself. The coordinator never can.
 - **Machines:** threads can run on this computer, another computer or a container.
 - **Voice input:** speak a message, check the text, send it.
 - **Remote control:** use it from a phone or laptop through a tunnel.
@@ -47,7 +47,9 @@ To begin, create a project and give it a name. Switchyard makes a folder for it,
 Whoever can sign in can run commands as your user, so treat the password like an SSH key.
 
 - The server listens only on this computer unless you change that.
-- **By default, agents run commands without asking, with everything your user account can do.** Set a project to "Ask me first", or set `SWITCHYARD_APPROVAL=ask` for all new projects, to approve commands yourself.
+- **Auto mode reduces risk but can miss things.** Fixed rules always ask you about commands such as `sudo`, `git push`, reading key files, or deleting outside the project. A decision model (`SWITCHYARD_REVIEW_MODEL`) then compares the rest with the task. If either has doubts, or the check fails, you are asked. It sees the command, not what a script inside it does.
+- Commands and the task are sent to that model's provider.
+- Commands run with everything your user account can do. Set `SWITCHYARD_APPROVAL=ask` to make new projects ask you about each one.
 - Asking is a check on mistakes, not a sandbox. Threads still edit files in their folder without asking, and an approved command can do anything your user can.
 - Agents run as your user and may be able to read your OpenCode key and this app's data folder. For untrusted code, use the [container worker](docs/machines.md#a-container).
 - Threads read files and web pages that may try to steer them. Review changes before you merge.
@@ -65,6 +67,7 @@ Switchyard starts an OpenCode server and adds a small plugin that gives the coor
 | --- | --- |
 | `src/hub.js` | Projects, threads, reports, coordinator tools |
 | `src/machine.js` | Everything that talks to OpenCode |
+| `src/review.js` | The safety check behind auto mode |
 | `src/folders.js` | Finding and creating project folders |
 | `src/prompts.js` | Coordinator instructions and permission rules |
 | `src/server.js` | Web server and sign-in |

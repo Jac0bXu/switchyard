@@ -3,6 +3,7 @@ import path from "node:path"
 import { Machine, MachineError } from "./machine.js"
 import { newID } from "./store.js"
 import { createRepository, findRepositories } from "./folders.js"
+import { review } from "./review.js"
 import {
   COORDINATOR_PERMISSIONS,
   projectContext,
@@ -46,7 +47,7 @@ export const lastText = (messages) => {
  * "messages" (a conversation changed) and "delta" (streamed text).
  */
 export class Hub extends EventEmitter {
-  constructor({ store, local, defaults, home, projectsDir }) {
+  constructor({ store, local, defaults, home, projectsDir, ports }) {
     super()
     this.setMaxListeners(0)
     this.store = store
@@ -54,6 +55,8 @@ export class Hub extends EventEmitter {
     this.defaults = defaults
     this.home = home
     this.projectsDir = projectsDir
+    this.ports = ports
+    this.reviews = new Map()
     this.machines = new Map([[local.id, local]])
     for (const m of store.data.machines) this.machines.set(m.id, new Machine(m))
     this.permissions = new Map()
@@ -235,11 +238,15 @@ export class Hub extends EventEmitter {
     const project = this.project(id)
     const next = this.settings(input, project)
     const modelChanged = next.coordinatorModel !== project.coordinatorModel
+    const approvalChanged = next.approval !== project.approval
     Object.assign(project, next)
     if (modelChanged && project.coordinatorModel)
       await this.local.call("POST", `/api/session/${project.sessionID}/model`, {
         body: { model: parseModel(project.coordinatorModel) },
       })
+    if (approvalChanged)
+      for (const t of this.threads.filter((t) => t.projectID === id && t.sessionID && RUNNING.has(t.status)))
+        await this.machine(t.machineID).setPermissions(t.sessionID, threadPermissions(project.approval))
     await this.syncContext(project)
     this.changed()
     this.pump(project)
@@ -363,7 +370,7 @@ export class Hub extends EventEmitter {
       await machine.setInstructions(session.id, "project", projectContext(project))
       thread.sessionID = session.id
       this.changed()
-    }
+    } else await machine.setPermissions(thread.sessionID, threadPermissions(project.approval))
     // Stop may have been pressed while the worktree was being made.
     if (thread.status !== "working") return
     thread.prompted = now()
@@ -437,7 +444,12 @@ export class Hub extends EventEmitter {
   async decide(threadID, requestID, decision) {
     if (!["once", "always", "reject"].includes(decision)) throw new UserError("Unknown decision")
     const thread = this.thread(threadID)
-    if (this.permissions.get(requestID)?.threadID !== threadID) throw new UserError("That request is no longer open", 404)
+    const request = this.permissions.get(requestID)
+    if (request?.threadID !== threadID) throw new UserError("That request is no longer open", 404)
+    if (decision === "always" && !request.save.length) throw new UserError("This request can only be allowed once")
+    // The user saw the whole command, so its other requests need no second answer.
+    if (decision === "once" && request.key)
+      this.reviews.set(request.key, { sessionID: thread.sessionID, verdict: { allow: true, byUser: true } })
     await this.machine(thread.machineID).replyPermission(thread.sessionID, requestID, { decision })
     this.answered(requestID)
   }
@@ -454,6 +466,7 @@ export class Hub extends EventEmitter {
 
   clearPermissions(sessionID) {
     for (const [id, p] of this.permissions) if (p.sessionID === sessionID) this.permissions.delete(id)
+    for (const [key, r] of this.reviews) if (r.sessionID === sessionID) this.reviews.delete(key)
   }
 
   // --- events from machines ---
@@ -484,14 +497,62 @@ export class Hub extends EventEmitter {
     this.emit("messages", { sessionID })
   }
 
+  /** The user answers in "ask" mode. In "auto" mode the check does, and passes on only what it stops. */
   asked(thread, request) {
+    if (this.project(thread.projectID).approval !== "auto") return this.askUser(thread, request)
+    if (this.reviews.has(request.id)) return
+    this.reviews.set(request.id, { sessionID: thread.sessionID })
+    this.answer(thread, request)
+      .catch((error) => {
+        // A request that was answered or stopped in the meantime is gone, and that is fine.
+        if (error.status !== 404) this.askUser(thread, request, { reason: `The safety check did not work: ${error.message}` })
+      })
+      .finally(() => this.reviews.delete(request.id))
+  }
+
+  async answer(thread, request) {
+    const machine = this.machine(thread.machineID)
+    const messages = request.source ? await machine.messages(thread.sessionID, 50) : []
+    const call = messages
+      .flatMap((m) => (m.type === "assistant" ? m.content : []))
+      .find((c) => c.type === "tool" && c.id === request.source?.id)
+    const input = call?.state.input
+    // One command can raise several requests, for a folder and for the command, and one verdict covers them all.
+    const what = typeof input?.command === "string" ? "" : JSON.stringify([request.action, request.resources])
+    const key = `${thread.sessionID}:${request.source?.id}:${what}`
+    let verdict = this.reviews.get(key)?.verdict
+    if (!verdict || !call || (request.resources.includes("*") && !verdict.byUser)) {
+      const followUp = messages.find((m) => m.type === "user")?.text ?? ""
+      verdict = await review({
+        request,
+        input,
+        task: followUp.startsWith(thread.brief) ? thread.brief : `${thread.brief}\n\nLatest message: ${followUp}`,
+        directory: thread.directory,
+        ports: this.ports,
+        decide: (evidence, questions) => this.local.decide(parseModel(this.defaults.reviewModel), evidence, questions),
+      })
+      if (call) this.reviews.set(key, { sessionID: thread.sessionID, verdict })
+    }
+    if (!RUNNING.has(thread.status)) return
+    // The mode may have changed while the check was running.
+    if (verdict.allow && this.project(thread.projectID).approval === "auto")
+      return machine.replyPermission(thread.sessionID, request.id, { decision: "once" })
+    this.askUser(thread, request, { reason: verdict.reason, command: input?.command, key: call && key })
+  }
+
+  askUser(thread, request, { reason, command, key } = {}) {
+    if (!RUNNING.has(thread.status)) return
     this.permissions.set(request.id, {
       id: request.id,
       threadID: thread.id,
       sessionID: thread.sessionID,
       action: request.action,
       resources: request.resources,
-      save: request.save ?? [],
+      // "Always allow" is stored in OpenCode and would go around the check from then on.
+      save: reason ? [] : (request.save ?? []),
+      reason,
+      command,
+      key,
       message: request.message,
     })
     if (thread.status === "working") this.set(thread, { status: "waiting" })
@@ -577,16 +638,7 @@ export class Hub extends EventEmitter {
 
   async transcribe(audio) {
     if (typeof audio !== "string" || !/^[A-Za-z0-9+/]+=*$/.test(audio)) throw new UserError("No audio was recorded")
-    const model = parseModel(this.defaults.voiceModel)
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return { text: (await this.local.transcribe(model, audio)).trim() }
-      } catch (error) {
-        // OpenCode loads its model list on the first request, and that request can arrive too early.
-        if (attempt >= 10 || !/model not found/i.test(error.message)) throw error
-        await new Promise((r) => setTimeout(r, 500))
-      }
-    }
+    return { text: (await this.local.transcribe(parseModel(this.defaults.voiceModel), audio)).trim() }
   }
 
   // --- tools the coordinator can call ---

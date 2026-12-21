@@ -123,11 +123,22 @@ export class Machine {
 
   transcribe = async (model, wav) =>
     (
-      await this.call("POST", "/api/experimental/generate/transcription", {
-        body: { model, audio: { data: wav, mime: "audio/wav" } },
-        timeout: 120_000,
-      })
-    ).data.text
+      await this.generate("transcription", { model, audio: { data: wav, mime: "audio/wav" } }, 120_000)
+    ).text
+
+  decide = async (model, input, questions) => (await this.generate("decisions", { model, input, questions }, 15_000)).answers
+
+  async generate(kind, body, timeout) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return (await this.call("POST", `/api/experimental/generate/${kind}`, { body, timeout })).data
+      } catch (error) {
+        // OpenCode loads its model list on the first request, and that request can arrive too early.
+        if (attempt >= 10 || !/model not found/i.test(error.message)) throw error
+        await sleep(500)
+      }
+    }
+  }
 
   /** Sends a message once the folder's tools are loaded; OpenCode would otherwise run the turn without any. */
   async prompt(id, directory, body) {
@@ -154,6 +165,7 @@ export class Machine {
   messages = async (id, limit = 100) =>
     (await this.call("GET", `/api/session/${id}/message`, { query: { limit, order: "desc" } })).data
   permissions = async (id) => (await this.call("GET", `/api/session/${id}/permission`)).data
+  setPermissions = (id, permissions) => this.call("PATCH", `/api/session/${id}`, { body: { permissions } })
   replyPermission = (id, request, body) =>
     this.call("POST", `/api/session/${id}/permission/${request}/reply`, { body })
   setInstructions = (id, key, value) =>

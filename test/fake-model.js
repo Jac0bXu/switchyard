@@ -3,9 +3,18 @@ import http from "node:http"
 /** An OpenAI-compatible model that follows a script, so tests run the real OpenCode without a key or cost. */
 export function fakeModel() {
   const requests = []
+  const decisions = []
   const server = http.createServer(async (req, res) => {
     let raw = ""
     for await (const chunk of req) raw += chunk
+    if (req.url.endsWith("/systemone")) {
+      // The decision model behind auto mode: worried about anything that says RISKY.
+      const { state, questions, model } = JSON.parse(raw)
+      decisions.push(state)
+      const noul = JSON.stringify(state).includes("RISKY") ? 0.95 : 0.05
+      const answers = Object.fromEntries(Object.keys(questions).map((name) => [name, { type: "noul", noul }]))
+      return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ model, answers }))
+    }
     if (!req.url.endsWith("/chat/completions")) return res.writeHead(404).end("{}")
     const body = JSON.parse(raw)
     requests.push(body)
@@ -29,7 +38,7 @@ export function fakeModel() {
     res.end("data: [DONE]\n\n")
   })
   return new Promise((resolve) =>
-    server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}/v1`, requests, close: () => (server.close(), server.closeAllConnections()) })),
+    server.listen(0, "127.0.0.1", () => resolve({ url: `http://127.0.0.1:${server.address().port}/v1`, requests, decisions, close: () => (server.close(), server.closeAllConnections()) })),
   )
 }
 
@@ -51,6 +60,8 @@ function script(body) {
   }
   const run = /RUN (.+)/.exec(text)
   if (run) return { tool: "shell", args: { command: run[1], description: "test command" } }
+  const code = /EXEC (.+)/.exec(text)
+  if (code && last.role === "user") return { tool: "execute", args: { code: code[1] } }
   if (text.includes("SLOW")) return { delay: 4000, text: "SLOW DONE" }
   return { text: "THREAD DONE" }
 }
