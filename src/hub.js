@@ -333,10 +333,8 @@ export class Hub extends EventEmitter {
     const machine = this.machine(thread.machineID)
     if (!thread.sessionID) {
       let directory = thread.base
-      // Before the folder has loaded, OpenCode reports a git repository as a plain folder, and the thread would
-      // then work in the user's own checkout.
       await machine.ready(directory)
-      if ((await machine.vcs(directory))?.provider === "git") {
+      if (await machine.isRepository(directory)) {
         const { project: repo } = await machine.location(directory)
         thread.branch = `switchyard/${thread.id.slice(4)}`
         directory = (

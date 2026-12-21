@@ -31,6 +31,16 @@ test("a name is enough: the folder is made and commands run without asking", asy
   }
 })
 
+test("a folder without git is used as it is", async () => {
+  const plain = path.join(app.home, "plain")
+  fs.mkdirSync(plain)
+  const { id } = await app.api("POST", "/api/projects", { name: "Plain", directory: plain })
+  await app.api("POST", `/api/projects/${id}/threads`, { title: "p", brief: "RUN echo hi > here.txt" })
+  const thread = await until(async () => (await app.state()).threads.find((t) => t.projectID === id && t.status === "review"), "the thread")
+  assert.equal(thread.isolated, false)
+  assert.equal(fs.readFileSync(path.join(plain, "here.txt"), "utf8"), "hi\n")
+})
+
 test("an existing folder is never reused for a new project", async () => {
   const taken = path.join(app.home, "projects", "taken")
   fs.mkdirSync(taken, { recursive: true })
