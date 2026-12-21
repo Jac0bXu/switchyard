@@ -46,7 +46,7 @@ export const fakeConfig = (model) => ({
       name: "Fake",
       package: "@opencode/ai/providers/openai-compatible",
       settings: { baseURL: model.url, apiKey: "none" },
-      models: { model: { name: "Fake", capabilities: { tools: true, input: ["text", "audio"], output: ["text"] } } },
+      models: { model: { name: "Fake", capabilities: { tools: true, input: ["text", "audio", "image"], output: ["text"] } } },
     },
     judge: {
       name: "Judge",
@@ -114,6 +114,7 @@ export async function startApp(extra = {}) {
   return {
     home, base, model, request, api,
     log: () => log,
+    cookie: () => cookie,
     state: () => api("GET", "/api/state"),
     async restart() {
       await exit()

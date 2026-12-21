@@ -30,6 +30,12 @@ export function fakeModel() {
       return res.end(JSON.stringify({ ...base, object: "chat.completion", choices: [{ index: 0, message: delta, finish_reason: step.tool ? "tool_calls" : "stop" }], usage }))
     }
     res.writeHead(200, { "content-type": "text/event-stream" })
+    if (step.thinking) {
+      for (const word of step.thinking.split(/(?<= )/)) {
+        res.write(`data: ${JSON.stringify({ ...base, choices: [{ index: 0, delta: { role: "assistant", reasoning_content: word }, finish_reason: null }] })}\n\n`)
+        await new Promise((r) => setTimeout(r, 60))
+      }
+    }
     for (const chunk of [
       { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
       { ...base, choices: [{ index: 0, delta: {}, finish_reason: step.tool ? "tool_calls" : "stop" }], usage },
@@ -56,12 +62,14 @@ function script(body) {
     if (start) return { tool: "start_thread", args: { title: start[1], brief: start[2] } }
     const remember = /REMEMBER (.+)/.exec(text)
     if (remember) return { tool: "remember", args: { text: remember[1] } }
+    if (text.includes("THINK")) return { thinking: "Let me weigh the options for this page. ".repeat(12), text: "DECIDED" }
     return { text: "HELLO" }
   }
   const run = /RUN (.+)/.exec(text)
   if (run) return { tool: "shell", args: { command: run[1], description: "test command" } }
   const code = /EXEC (.+)/.exec(text)
   if (code && last.role === "user") return { tool: "execute", args: { code: code[1] } }
+  if (text.includes("THINK")) return { thinking: "Let me weigh the options for this page. ".repeat(12), text: "DECIDED" }
   if (text.includes("SLOW")) return { delay: 4000, text: "SLOW DONE" }
   return { text: "THREAD DONE" }
 }

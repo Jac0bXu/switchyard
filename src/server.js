@@ -4,18 +4,18 @@ import path from "node:path"
 import crypto from "node:crypto"
 import { fileURLToPath } from "node:url"
 import { UserError, MachineError } from "./hub.js"
+import { forward, forwardSocket, matchProxy } from "./proxy.js"
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "public")
 const FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
-  "/markdown.js": ["markdown.js", "text/javascript; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
 }
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000
 const SECURITY_HEADERS = {
   "content-security-policy":
-    "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    "default-src 'self'; img-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   "permissions-policy": "microphone=(self), camera=(), geolocation=()",
@@ -75,6 +75,7 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
         .filter((m) => m.enabled !== false && (!m.type || m.type === "chat"))
         .map((m) => ({ id: `${m.providerID}/${m.id}`, name: m.name }))
     }],
+    ["GET", "/api/usage", async () => ({ go: await hub.local.usage() })],
     ["GET", "/api/machines/:id/folders", ({ id }) => hub.folders(id)],
     ["POST", "/api/pair", async () => ({ url: await hub.local.pair(), reachable: Boolean(hub.local.publicURL) })],
     // Three minutes of 16 kHz speech is about 8 MB as base64.
@@ -126,15 +127,13 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
         send("state", hub.snapshot())
       }, 50)
     }
-    const onMessages = (data) => send("messages", data)
-    const onDelta = (data) => send("delta", data)
     send("state", hub.snapshot())
-    hub.on("state", onState).on("messages", onMessages).on("delta", onDelta)
+    hub.on("state", onState)
     const ping = setInterval(() => res.write(": ping\n\n"), 20_000)
     res.on("close", () => {
       clearInterval(ping)
       clearTimeout(pending)
-      hub.off("state", onState).off("messages", onMessages).off("delta", onDelta)
+      hub.off("state", onState)
     })
   }
 
@@ -153,7 +152,7 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
     })
   }
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const reply = (status, body, headers = {}) => {
       res.writeHead(status, { ...SECURITY_HEADERS, "content-type": "application/json", ...headers })
       res.end(JSON.stringify(body))
@@ -178,6 +177,12 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
 
       if (req.method !== "GET" && !sameOrigin(req)) return reply(403, { error: "Cross-site request refused" })
       if (pathname === "/api/login" && req.method === "POST") return await login(req, reply)
+      const route = matchProxy(req.url)
+      if (route) {
+        if (!signedIn(req)) return reply(401, { error: "Sign in first" })
+        const body = await hub.beforeForward(route, req.method, () => readJSON(req))
+        return forward(hub, route, req, res, body && Buffer.from(JSON.stringify(body)))
+      }
       if (!pathname.startsWith("/api/")) return reply(404, { error: "Not found" })
       if (!signedIn(req)) return reply(401, { error: "Sign in first" })
       if (pathname === "/api/logout" && req.method === "POST")
@@ -200,4 +205,15 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
       reply(status, { error: known ? error.message : "Something went wrong. See the server log." })
     }
   })
+  server.on("upgrade", (req, socket, head) => {
+    try {
+      const route = matchProxy(req.url)
+      // Browsers let any site open a WebSocket, so the origin has to be this one.
+      if (!route?.api || !req.headers.origin || !sameOrigin(req) || !signedIn(req)) return socket.destroy()
+      forwardSocket(hub, route, req, socket, head)
+    } catch {
+      socket.destroy()
+    }
+  })
+  return server
 }

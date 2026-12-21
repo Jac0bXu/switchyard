@@ -1,25 +1,16 @@
-import { markdown } from "/markdown.js"
-
 const app = document.getElementById("app")
 const dialog = document.getElementById("dialog")
 const toast = document.getElementById("toast")
 
 let state = null
-let messages = []
-let live = { sessionID: null, text: "" }
 let view = { project: null, thread: null }
-let tab = "threads"
 let showResolved = false
 let source = null
-const drafts = new Map()
+/** OpenCode pages that are loaded, by conversation, most recently used last. */
+const frames = new Map()
+const KEEP_FRAMES = matchMedia("(max-width: 800px)").matches ? 1 : 4
 
-const GROUPS = [
-  ["Waiting on you", ["waiting"]],
-  ["Ready for review", ["review", "failed"]],
-  ["Working", ["working"]],
-  ["Queued", ["queued"]],
-  ["Stopped", ["stopped"]],
-]
+const ORDER = ["waiting", "failed", "review", "working", "queued", "stopped"]
 const LABEL = { waiting: "Needs approval", review: "Reported", failed: "Failed", working: "Working", queued: "Queued", stopped: "Stopped", resolved: "Resolved" }
 
 function h(tag, props = {}, ...children) {
@@ -69,7 +60,6 @@ const attempt = async (work) => {
 const project = () => state?.projects.find((p) => p.id === view.project)
 const thread = () => state?.threads.find((t) => t.id === view.thread)
 const threadsOf = (id) => state.threads.filter((t) => t.projectID === id)
-const currentSession = () => (view.thread ? thread()?.sessionID : project()?.sessionID)
 const machineName = (id) => state.machines.find((m) => m.id === id)?.name ?? "Removed machine"
 
 // --- navigation ---
@@ -82,32 +72,11 @@ const go = (projectID, threadID) => (location.hash = threadID ? `${projectID}/${
 
 window.addEventListener("hashchange", () => {
   readHash()
-  messages = []
-  live = { sessionID: null, text: "" }
+  app.classList.remove("menu")
   render()
-  loadMessages(true)
 })
 
 // --- data ---
-
-let loading = 0
-async function loadMessages(jump = false) {
-  if (!project()) return
-  const ticket = ++loading
-  const path = view.thread ? `/api/threads/${view.thread}/messages` : `/api/projects/${view.project}/messages`
-  const next = await attempt(() => api("GET", path))
-  // A slower answer for a conversation the user already left is dropped.
-  if (!next || ticket !== loading) return
-  messages = next
-  live = { sessionID: null, text: "" }
-  renderMessages(jump)
-}
-
-let reload
-const scheduleReload = () => {
-  clearTimeout(reload)
-  reload = setTimeout(() => loadMessages(), 150)
-}
 
 function connect() {
   source?.close()
@@ -115,20 +84,10 @@ function connect() {
   source.addEventListener("state", (event) => {
     const first = !state
     state = JSON.parse(event.data)
-    if (!project() && state.projects.length) go(state.projects[0].id)
+    if (first) loadUsage()
+    if (!view.project && state.projects.length) return go(state.projects[0].id)
     render()
-    if (first) loadMessages(true)
   })
-  source.addEventListener("messages", (event) => {
-    if (JSON.parse(event.data).sessionID === currentSession()) scheduleReload()
-  })
-  source.addEventListener("delta", (event) => {
-    const delta = JSON.parse(event.data)
-    if (delta.sessionID !== currentSession()) return
-    live = { sessionID: delta.sessionID, text: live.text + delta.text }
-    renderLive()
-  })
-  source.onopen = () => state && loadMessages()
   source.onerror = () => {
     // EventSource hides the reason, so check whether the sign-in expired.
     if (source.readyState === EventSource.CLOSED) api("GET", "/api/state").then(() => setTimeout(connect, 2000), () => {})
@@ -139,6 +98,7 @@ function connect() {
 
 function renderLogin() {
   state = null
+  frames.clear()
   const password = h("input", { type: "password", autocomplete: "current-password", required: true, id: "password" })
   const error = h("p", { class: "error", role: "alert" })
   app.className = "login"
@@ -170,172 +130,237 @@ function renderLogin() {
 
 function render() {
   if (!state) return
-  if (app.className !== "shell") {
+  if (!app.classList.contains("shell")) {
     app.className = "shell"
     app.replaceChildren(
-      h("nav", { id: "side", "aria-label": "Projects" }),
-      h("section", { id: "chat" }),
-      h("aside", { id: "overview", "aria-label": "Overview" }),
+      h("nav", { id: "side", "aria-label": "Projects and threads" }),
+      h("section", { id: "main" }, h("header", { id: "head" }), h("div", { id: "approvals" }), h("div", { id: "stage" })),
+      h("div", { id: "shade", onclick: () => app.classList.remove("menu") }),
     )
   }
   renderSide()
-  renderChat()
-  renderOverview()
-  renderMessages()
+  renderHead()
+  renderApprovals()
+  renderStage()
+}
+
+const threadRow = (t) =>
+  h(
+    "button",
+    {
+      class: `row thread ${t.status}`,
+      "aria-current": t.id === view.thread ? "page" : null,
+      title: `${LABEL[t.status]} on ${machineName(t.machineID)}`,
+      onclick: () => go(t.projectID, t.id),
+    },
+    h("span", { class: "dot", "aria-hidden": "true" }),
+    h("span", { class: "grow" }, t.title),
+    h("small", {}, LABEL[t.status]),
+  )
+
+function threadList(p) {
+  const mine = threadsOf(p.id).toSorted((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || b.updated - a.updated)
+  const resolved = mine.filter((t) => t.status === "resolved")
+  // The open thread stays visible, whatever its state.
+  const shown = (t) => t.status !== "resolved" || showResolved || t.id === view.thread
+  return h(
+    "div",
+    { class: "threads" },
+    mine.filter(shown).map(threadRow),
+    resolved.length > 0 &&
+      h("button", { class: "quiet", "aria-expanded": String(showResolved), onclick: () => ((showResolved = !showResolved), renderSide()) }, `${showResolved ? "Hide" : "Show"} ${resolved.length} resolved`),
+    h("button", { class: "quiet", onclick: () => threadDialog(p) }, "New thread"),
+  )
 }
 
 function renderSide() {
-  document.getElementById("side").replaceChildren(
-    h("h1", {}, "Switchyard"),
-    h("button", { onclick: () => projectDialog() }, "New project"),
-    h(
-      "ul",
-      {},
-      state.projects.map((p) => {
-        const waiting = threadsOf(p.id).filter((t) => t.status === "waiting").length
-        return h(
-          "li",
-          {},
-          h(
-            "button",
-            { class: "row", "aria-current": p.id === view.project ? "page" : null, onclick: () => go(p.id) },
-            h("span", {}, p.name),
-            waiting > 0 && h("span", { class: "badge", title: "Waiting on you" }, String(waiting)),
-          ),
-        )
-      }),
-    ),
-    h("div", { class: "spacer" }),
-    h("button", { class: "quiet", onclick: () => attempt(() => api("POST", "/api/logout")).then(() => location.reload()) }, "Sign out"),
-  )
-}
-
-let chatKey = null
-function renderChat() {
-  const chat = document.getElementById("chat")
-  const p = project()
-  if (!p) {
-    chatKey = null
-    chat.replaceChildren(
-      h(
-        "div",
-        { class: "empty" },
-        h("h2", {}, "Start a project"),
-        h("p", {}, "Pick a folder, then tell the coordinator what you want done. It splits the work into threads and reports back."),
-        h("button", { class: "primary", onclick: () => projectDialog() }, "New project"),
-      ),
-    )
-    return
-  }
-  const t = thread()
-  const key = `${p.id}/${t?.id ?? ""}`
-  if (chatKey !== key) {
-    chatKey = key
-    const input = h("textarea", {
-      id: "input",
-      rows: 3,
-      placeholder: t ? "Message this thread" : "Tell the coordinator what you want done",
-      "aria-label": "Message",
-      value: drafts.get(key) ?? "",
-      oninput: () => drafts.set(key, input.value),
-      onkeydown: (event) => {
-        // On a phone, Enter makes a new line and Send sends.
-        if (event.key === "Enter" && !event.shiftKey && !event.isComposing && !matchMedia("(pointer: coarse)").matches) {
-          event.preventDefault()
-          form.requestSubmit()
-        }
-      },
-    })
-    const send = h("button", { class: "primary" }, "Send")
-    const mic = voiceButton(input)
-    const form = h(
-      "form",
-      {
-        class: "composer",
-        onsubmit: async (event) => {
-          event.preventDefault()
-          const text = input.value.trim()
-          if (!text || send.disabled) return
-          send.disabled = true
-          const path = t ? `/api/threads/${t.id}/messages` : `/api/projects/${p.id}/messages`
-          // The text stays in the box unless it was really sent.
-          if (await attempt(() => api("POST", path, { text }))) {
-            input.value = ""
-            drafts.delete(key)
-            loadMessages(true)
-          }
-          send.disabled = false
-        },
-      },
-      input,
-      mic,
-      send,
-    )
-    chat.replaceChildren(
-      h("header", { id: "chat-head" }),
-      h("div", { id: "messages" }),
-      h("div", { id: "approvals" }),
-      form,
-    )
-  }
-  renderHead(p, t)
-  renderApprovals(t)
-}
-
-function renderHead(p, t) {
-  const busy = t ? ["working", "waiting", "queued"].includes(t.status) : p.busy
-  const base = t ? `/api/threads/${t.id}` : `/api/projects/${p.id}`
-  document.getElementById("chat-head").replaceChildren(
-    ...[
-      t && h("button", { class: "quiet", onclick: () => go(p.id) }, "Back to coordinator"),
-      h(
-        "div",
-        { class: "title" },
-        h("h2", {}, t ? t.title : p.name),
-        h(
-          "p",
-          {},
-          t
-            ? [LABEL[t.status], machineName(t.machineID), t.branch ?? t.directory].filter(Boolean).join(" · ")
-            : p.error
-              ? p.error
-              : p.busy
-                ? "Coordinator is working"
-                : "Coordinator",
-        ),
-      ),
-      t?.isolated && h("button", { onclick: () => diffDialog(t) }, "Changes"),
-      t && ["review", "failed", "stopped"].includes(t.status) &&
-        h("button", { onclick: () => attempt(() => api("POST", `${base}/resolve`)) }, "Resolve"),
-      busy && h("button", { onclick: () => attempt(() => api("POST", `${base}/stop`)) }, "Stop"),
-    ].filter(Boolean),
-  )
-}
-
-function renderApprovals(t) {
-  const requests = state.permissions.filter((r) => r.threadID === t?.id)
-  document.getElementById("approvals").replaceChildren(
-    ...requests.map((r) => {
-      const decide = (decision) => attempt(() => api("POST", `/api/threads/${t.id}/permissions/${r.id}`, { decision }))
+  const side = document.getElementById("side")
+  const scroll = side.querySelector(".list")?.scrollTop ?? 0
+  const list = h(
+    "div",
+    { class: "list" },
+    state.projects.map((p) => {
+      const waiting = threadsOf(p.id).filter((t) => t.status === "waiting").length
+      const open = p.id === view.project
       return h(
-        "div",
-        { class: "approval", role: "group", "aria-label": "Approval request" },
-        h("strong", {}, `This thread wants to use ${r.action.replaceAll("_", " ")}`),
-        r.message && h("p", {}, r.message),
-        r.reason && h("p", {}, `Stopped by the safety check. ${r.reason}.`),
-        h("pre", {}, r.command ?? r.resources.join("\n")),
-        r.save.length > 0 && h("p", { class: "hint" }, `"Always allow" covers: ${r.save.join(", ")}`),
+        "section",
+        {},
         h(
-          "div",
-          { class: "actions" },
-          h("button", { class: "primary", onclick: () => decide("once") }, "Allow once"),
-          r.save.length > 0 && h("button", { onclick: () => decide("always") }, "Always allow"),
-          h("button", { onclick: () => decide("reject") }, "Reject"),
+          "button",
+          { class: `row project${p.busy ? " working" : ""}`, "aria-current": open && !view.thread ? "page" : null, onclick: () => go(p.id) },
+          h("span", { class: "grow" }, p.name),
+          waiting > 0 && h("span", { class: "badge", title: "Waiting on you" }, String(waiting)),
         ),
+        open && threadList(p),
       )
     }),
   )
+  side.replaceChildren(
+    h("h1", {}, "Switchyard"),
+    h("button", { onclick: () => projectDialog() }, "New project"),
+    list,
+    usageNode(),
+    h(
+      "div",
+      { class: "foot" },
+      h("button", { class: "row", "aria-current": view.project === "opencode" ? "page" : null, onclick: () => go("opencode") }, "OpenCode"),
+      h("button", { class: "row", onclick: machinesDialog }, "Machines"),
+      h("button", { class: "row", onclick: () => attempt(() => api("POST", "/api/logout")).then(() => location.reload()) }, "Sign out"),
+    ),
+  )
+  list.scrollTop = scroll
 }
+
+// --- plan usage ---
+
+let usage = null
+const METERS = [["rolling", "5 hours"], ["weekly", "Week"], ["monthly", "Month"]]
+
+async function loadUsage() {
+  if (!state || document.hidden) return
+  // Not being signed in to a plan, or being offline, only means there is nothing to show.
+  usage = (await api("GET", "/api/usage").catch(() => null))?.go ?? null
+  document.getElementById("usage")?.replaceWith(usageNode())
+}
+setInterval(loadUsage, 60_000)
+document.addEventListener("visibilitychange", loadUsage)
+
+const until = (time) => {
+  const minutes = Math.max(1, Math.round((time - Date.now()) / 60_000))
+  if (minutes < 60) return `${minutes} min`
+  const hours = Math.round(minutes / 60)
+  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`
+}
+
+function usageNode() {
+  return h(
+    "div",
+    { id: "usage" },
+    usage && h("h3", {}, "OpenCode Go usage"),
+    usage &&
+      METERS.map(([key, label]) => {
+        const { percent, limited, resetsAt } = usage[key]
+        const used = Math.round(percent)
+        return h(
+          "label",
+          { class: limited || used >= 90 ? "high" : "", title: `Resets in ${until(resetsAt)}` },
+          h("span", {}, label),
+          h("progress", { max: 100, value: used }),
+          h("span", {}, `${used}%`),
+          h("small", {}, limited ? `Limit reached. Resets in ${until(resetsAt)}` : `Resets in ${until(resetsAt)}`),
+        )
+      }),
+  )
+}
+
+let speak = { key: null, button: null }
+function renderHead() {
+  const p = project()
+  const t = thread()
+  const busy = t ? ["working", "waiting", "queued"].includes(t.status) : p?.busy
+  const base = t ? `/api/threads/${t.id}` : `/api/projects/${p?.id}`
+  const key = p && `${p.id}/${t?.id ?? ""}`
+  // Kept across updates so that a recording is not cut off.
+  if (speak.key !== key) speak = { key, button: key && voiceButton(`${base}/messages`) }
+  const about = t
+    ? [LABEL[t.status], machineName(t.machineID), t.branch].filter(Boolean).join(", ")
+    : p
+      ? (p.error ?? (p.busy ? "Coordinator is working" : "Coordinator"))
+      : view.project === "opencode" && "Sessions started here run outside your projects, without the safety check"
+  const head = document.getElementById("head")
+  const parts = [
+    h("button", { class: "menu-button", "aria-label": "Projects and threads", onclick: () => app.classList.toggle("menu") }, "Menu"),
+    h("div", { class: "title" }, h("h2", {}, t?.title ?? p?.name ?? (view.project === "opencode" ? "OpenCode" : "Switchyard")), about && h("p", { class: p?.error && !t ? "error" : "" }, about)),
+    speak.button,
+    busy && h("button", { onclick: () => attempt(() => api("POST", `${base}/stop`)) }, "Stop"),
+    t && ["review", "failed", "stopped"].includes(t.status) && h("button", { onclick: () => attempt(() => api("POST", `${base}/resolve`)) }, "Resolve"),
+    p && !t && h("button", { onclick: () => contextDialog(p) }, "Project"),
+  ].filter(Boolean)
+  // Moving the voice button would drop its focus, so only what is around it is replaced.
+  if (speak.button?.parentElement === head) {
+    while (head.firstChild !== speak.button) head.firstChild.remove()
+    while (speak.button.nextSibling) speak.button.nextSibling.remove()
+    const at = parts.indexOf(speak.button)
+    speak.button.before(...parts.slice(0, at))
+    speak.button.after(...parts.slice(at + 1))
+  } else head.replaceChildren(...parts)
+}
+
+/** OpenCode's interface shows the request and its buttons. This adds what only Switchyard knows. */
+function renderApprovals() {
+  const requests = state.permissions.filter((r) => r.threadID === view.thread && r.reason)
+  document.getElementById("approvals").replaceChildren(
+    ...requests.map((r) =>
+      h(
+        "div",
+        { class: "approval", role: "status" },
+        h("strong", {}, `The safety check stopped this. ${r.reason}.`),
+        r.command && h("pre", {}, r.command),
+        h("p", { class: "hint" }, "Answer below. In auto mode, \"Allow always\" allows it once."),
+      ),
+    ),
+  )
+}
+
+/** The conversation itself is OpenCode's own interface, opened on the right session. */
+function renderStage() {
+  const stage = document.getElementById("stage")
+  const p = project()
+  const t = thread()
+  const wanted =
+    view.project === "opencode"
+      ? { key: "opencode", src: "/opencode/local/" }
+      : t?.sessionID
+        ? { key: t.sessionID, src: `/opencode/${t.machineID}/?sidebar-closed=1&session=${t.sessionID}` }
+        : p && !view.thread && { key: p.sessionID, src: `/opencode/local/?sidebar-closed=1&session=${p.sessionID}` }
+  const online = state.machines.find((m) => m.id === (t?.machineID ?? "local"))?.online
+  // A page that is already loaded reconnects by itself.
+  const ready = wanted && (online || frames.has(wanted.key))
+
+  if (ready) {
+    let frame = frames.get(wanted.key)
+    // The user may have gone somewhere else inside that page.
+    const there = frame?.contentWindow?.location?.search
+    if (frame && wanted.key !== "opencode" && shownKey !== wanted.key && there && new URLSearchParams(there).get("session") !== wanted.key) {
+      frame.remove()
+      frame = null
+    }
+    if (!frame) {
+      frame = h("iframe", { title: "Conversation", allow: "microphone; clipboard-read; clipboard-write; fullscreen", src: wanted.src })
+      stage.append(frame)
+    }
+    frames.delete(wanted.key)
+    frames.set(wanted.key, frame)
+    for (const [key, old] of frames)
+      if (frames.size > KEEP_FRAMES) {
+        old.remove()
+        frames.delete(key)
+      }
+  }
+  shownKey = ready ? wanted.key : null
+  for (const [key, frame] of frames) frame.hidden = key !== shownKey
+
+  stage.querySelector(".empty")?.remove()
+  if (ready) return
+  stage.append(
+    h(
+      "div",
+      { class: "empty" },
+      wanted
+        ? [h("h2", {}, "Connecting"), h("p", {}, `Waiting for OpenCode on ${machineName(t?.machineID ?? "local")}.`)]
+        : t
+          ? [h("h2", {}, t.status === "queued" ? "Waiting to start" : t.status === "failed" ? "This thread could not start" : "Starting"), h("p", {}, t.report ?? "Its own copy of the project is being made.")]
+          : view.thread || (view.project && !p)
+            ? [h("h2", {}, "Not found"), h("p", {}, "It may have been removed.")]
+            : [
+                h("h2", {}, "Start a project"),
+                h("p", {}, "Give it a name, then tell the coordinator what you want done. It splits the work into threads and reports back."),
+                h("button", { class: "primary", onclick: () => projectDialog() }, "New project"),
+              ],
+    ),
+  )
+}
+let shownKey = null
 
 // --- voice ---
 
@@ -377,8 +402,8 @@ const toBase64 = (blob) =>
     reader.readAsDataURL(blob)
   })
 
-/** Click to record, click again to turn the speech into text in the box, where it can be edited before sending. */
-function voiceButton(input) {
+/** Click to record, click again to turn the speech into text, which can be edited before it is sent to `path`. */
+function voiceButton(path) {
   let recorder = null
   let timer
   const label = (text, name) => {
@@ -404,9 +429,9 @@ function voiceButton(input) {
       await attempt(async () => {
         const { text } = await api("POST", "/api/voice", { audio: await toBase64(await toWav(recorded)) })
         if (!text) throw new Error("No speech was heard")
-        input.setRangeText(`${input.value && !/\s$/.test(input.value) ? " " : ""}${text}`, input.value.length, input.value.length, "end")
-        input.dispatchEvent(new Event("input"))
-        input.focus()
+        openDialog("Send message", [field("Message", h("textarea", { name: "text", rows: 6, required: true, value: text }))], "Send", (values) =>
+          api("POST", path, values),
+        )
       })
       button.disabled = false
       label("Speak", "Start voice input")
@@ -426,167 +451,6 @@ function voiceButton(input) {
   const button = h("button", { type: "button", class: "mic", onclick: () => (recorder ? recorder.stop() : attempt(start)) })
   label("Speak", "Start voice input")
   return button
-}
-
-// --- messages ---
-
-function toolRow(part) {
-  const status = part.state.status
-  const output = part.state.error?.message ?? (part.state.content ?? []).map((c) => c.text ?? `[${c.type}]`).join("\n")
-  const input = part.state.input
-  const hint = input && typeof input === "object" ? (input.command ?? input.title ?? input.path ?? input.filePath ?? input.pattern ?? "") : ""
-  return h(
-    "details",
-    { class: `tool ${status}` },
-    h("summary", {}, h("span", {}, part.name.replaceAll("_", " ")), h("code", {}, String(hint).slice(0, 120)), status === "error" && h("em", {}, "failed")),
-    h("pre", {}, JSON.stringify(input, null, 2) ?? ""),
-    output && h("pre", {}, output.slice(0, 20_000)),
-  )
-}
-
-function messageNode(m) {
-  const report = m.metadata?.switchyard?.report
-  if (m.type === "user" && report) {
-    const known = state.threads.find((t) => t.id === report)
-    return h(
-      "details",
-      { class: "report" },
-      h("summary", {}, `${m.metadata.switchyard.title}: ${(LABEL[m.metadata.switchyard.status] ?? "").toLowerCase()}`),
-      markdown(m.text.replace(/^<thread-report[^\n]*\n/, "").replace(/\n<\/thread-report>$/, "")),
-      known && h("button", { onclick: () => go(known.projectID, known.id) }, "Open thread"),
-    )
-  }
-  if (m.type === "user") return h("div", { class: "msg user" }, markdown(m.text))
-  if (m.type === "assistant") {
-    const parts = m.content
-      .map((c) => (c.type === "text" && c.text.trim() ? h("div", { class: "text" }, markdown(c.text)) : c.type === "tool" ? toolRow(c) : null))
-      .filter(Boolean)
-    if (m.error) parts.push(h("p", { class: "error" }, m.error.message))
-    return parts.length ? h("div", { class: "msg assistant" }, parts) : null
-  }
-  if (m.type === "compaction") return h("p", { class: "divider" }, "Earlier messages were summarized")
-  return null
-}
-
-function renderMessages(jump = false) {
-  const box = document.getElementById("messages")
-  if (!box) return
-  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80
-  // Keep opened tool calls open across refreshes.
-  const open = new Set([...box.querySelectorAll("[data-id]")].flatMap((n) => [...n.querySelectorAll("details")].map((d, i) => d.open && `${n.dataset.id}:${i}`)))
-  const nodes = messages.map((m) => {
-    const inner = messageNode(m)
-    if (!inner) return null
-    const node = h("div", {}, inner)
-    node.dataset.id = m.id
-    node.querySelectorAll("details").forEach((d, i) => (d.open = open.has(`${m.id}:${i}`)))
-    return node
-  })
-  box.replaceChildren(...nodes.filter(Boolean), h("div", { id: "live", class: "msg assistant" }))
-  renderLive()
-  if (jump || atEnd) box.scrollTop = box.scrollHeight
-}
-
-function renderLive() {
-  const node = document.getElementById("live")
-  if (!node) return
-  const box = node.parentElement
-  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80
-  // The stored message may already hold what was streamed.
-  const last = messages.findLast((m) => m.type === "assistant")
-  const stored = last?.content.filter((c) => c.type === "text").map((c) => c.text).join("") ?? ""
-  node.replaceChildren(...(live.text && !stored.endsWith(live.text) ? [markdown(live.text)] : []))
-  if (atEnd) box.scrollTop = box.scrollHeight
-}
-
-// --- overview ---
-
-function renderOverview() {
-  const pane = document.getElementById("overview")
-  const p = project()
-  if (!p) return pane.replaceChildren()
-  const tabs = h(
-    "div",
-    { class: "tabs", role: "tablist" },
-    [["threads", "Threads"], ["context", "Context"], ["machines", "Machines"]].map(([id, label]) =>
-      h("button", { role: "tab", "aria-selected": String(tab === id), onclick: () => ((tab = id), renderOverview()) }, label),
-    ),
-  )
-  pane.replaceChildren(tabs, h("div", { class: "pane", role: "tabpanel" }, { threads: threadsPane, context: contextPane, machines: machinesPane }[tab](p)))
-}
-
-const threadRow = (t) =>
-  h(
-    "button",
-    { class: `row thread ${t.status}`, "aria-current": t.id === view.thread ? "page" : null, onclick: () => go(t.projectID, t.id) },
-    h("span", { class: "dot", "aria-hidden": "true" }),
-    h("span", { class: "grow" }, h("span", {}, t.title), h("small", {}, `${LABEL[t.status]} · ${machineName(t.machineID)}`)),
-  )
-
-function threadsPane(p) {
-  const mine = threadsOf(p.id).toSorted((a, b) => b.updated - a.updated)
-  const resolved = mine.filter((t) => t.status === "resolved")
-  return [
-    ...GROUPS.map(([label, statuses]) => {
-      const found = mine.filter((t) => statuses.includes(t.status))
-      return found.length > 0 && h("section", {}, h("h3", {}, `${label} (${found.length})`), found.map(threadRow))
-    }),
-    resolved.length > 0 &&
-      h(
-        "section",
-        {},
-        h("button", { class: "quiet", "aria-expanded": String(showResolved), onclick: () => ((showResolved = !showResolved), renderOverview()) }, `Resolved (${resolved.length})`),
-        showResolved && resolved.map(threadRow),
-      ),
-    !mine.length && h("p", { class: "hint" }, "No threads yet. The coordinator starts them when you ask for work, or you can start one yourself."),
-    h("button", { onclick: () => threadDialog(p) }, "New thread"),
-  ]
-}
-
-function contextPane(p) {
-  return [
-    h("section", {}, h("h3", {}, "Folder"), h("p", { class: "path" }, p.directory), h("p", { class: "hint" }, machineName(p.machineID))),
-    h("section", {}, h("h3", {}, "Models"), h("p", {}, `Coordinator: ${p.coordinatorModel}`), h("p", {}, `Threads: ${p.threadModel}`)),
-    h(
-      "section",
-      {},
-      h("h3", {}, "Commands"),
-      h("p", {}, p.approval === "auto" ? "Checked automatically; you are asked about risky ones" : "Threads ask before running commands"),
-    ),
-    h("section", {}, h("h3", {}, "Instructions"), p.instructions ? markdown(p.instructions) : h("p", { class: "hint" }, "None yet")),
-    h("button", { onclick: () => projectDialog(p) }, "Edit project"),
-    h(
-      "section",
-      {},
-      h("h3", {}, "Memory"),
-      p.memory.length
-        ? h(
-            "ul",
-            { class: "memory" },
-            p.memory.map((m) =>
-              h("li", {}, h("span", {}, m.text), h("button", { class: "quiet", "aria-label": `Remove memory: ${m.text}`, onclick: () => attempt(() => api("DELETE", `/api/projects/${p.id}/memory/${m.id}`)) }, "Remove")),
-            ),
-          )
-        : h("p", { class: "hint" }, "The coordinator saves lasting decisions here."),
-    ),
-  ]
-}
-
-function machinesPane() {
-  return [
-    ...state.machines.map((m) =>
-      h(
-        "section",
-        { class: "machine" },
-        h("h3", {}, m.name),
-        h("p", { class: m.online ? "ok" : "error" }, m.online ? "Online" : `Offline${m.error ? `: ${m.error}` : ""}`),
-        m.url && h("p", { class: "path" }, m.url),
-        !m.url && h("button", { onclick: pairDialog }, "Connect an OpenCode app"),
-        m.url && h("button", { class: "quiet", onclick: () => confirm(`Remove ${m.name}? Its files are not touched.`) && attempt(() => api("DELETE", `/api/machines/${m.id}`)) }, "Remove"),
-      ),
-    ),
-    h("button", { onclick: () => machineDialog() }, "Add machine"),
-  ]
 }
 
 // --- dialogs ---
@@ -619,7 +483,7 @@ function openDialog(title, fields, action, submit) {
       h("div", { class: "actions" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), button),
     ),
   )
-  dialog.showModal()
+  if (!dialog.open) dialog.showModal()
 }
 
 const machineSelect = (selected) =>
@@ -745,6 +609,52 @@ function machineDialog() {
   )
 }
 
+function contextDialog(p) {
+  dialog.replaceChildren(
+    h("h2", {}, p.name),
+    h("h3", {}, "Folder"),
+    h("p", { class: "path" }, p.directory),
+    h("p", { class: "hint" }, machineName(p.machineID)),
+    h("h3", {}, "Models"),
+    h("p", {}, `Coordinator: ${p.coordinatorModel}`),
+    h("p", {}, `Threads: ${p.threadModel}`),
+    h("h3", {}, "Commands"),
+    h("p", {}, p.approval === "auto" ? "Checked automatically; you are asked about risky ones" : "Threads ask before running commands"),
+    h("h3", {}, "Instructions"),
+    h("p", { class: p.instructions ? "pre" : "hint" }, p.instructions || "None yet"),
+    h("h3", {}, "Memory"),
+    p.memory.length
+      ? h(
+          "ul",
+          { class: "memory" },
+          p.memory.map((m) => {
+            const item = h("li", {}, h("span", {}, m.text), h("button", { class: "quiet", "aria-label": `Remove memory: ${m.text}`, onclick: () => attempt(() => api("DELETE", `/api/projects/${p.id}/memory/${m.id}`).then(() => item.remove())) }, "Remove"))
+            return item
+          }),
+        )
+      : h("p", { class: "hint" }, "The coordinator saves lasting decisions here."),
+    h("div", { class: "actions" }, h("button", { onclick: () => dialog.close() }, "Close"), h("button", { class: "primary", onclick: () => projectDialog(p) }, "Edit project")),
+  )
+  if (!dialog.open) dialog.showModal()
+}
+
+function machinesDialog() {
+  dialog.replaceChildren(
+    h("h2", {}, "Machines"),
+    ...state.machines.map((m) =>
+      h(
+        "section",
+        { class: "machine" },
+        h("div", { class: "grow" }, h("strong", {}, m.name), h("p", { class: m.online ? "ok" : "error" }, m.online ? "Online" : `Offline${m.error ? `: ${m.error}` : ""}`), m.url && h("p", { class: "path" }, m.url)),
+        !m.url && h("button", { onclick: pairDialog }, "Connect an OpenCode app"),
+        m.url && h("button", { onclick: () => confirm(`Remove ${m.name}? Its files are not touched.`) && attempt(() => api("DELETE", `/api/machines/${m.id}`).then(() => dialog.close())) }, "Remove"),
+      ),
+    ),
+    h("div", { class: "actions" }, h("button", { onclick: () => dialog.close() }, "Close"), h("button", { class: "primary", onclick: () => machineDialog() }, "Add machine")),
+  )
+  if (!dialog.open) dialog.showModal()
+}
+
 async function pairDialog() {
   const pair = await attempt(() => api("POST", "/api/pair"))
   if (!pair) return
@@ -761,27 +671,7 @@ async function pairDialog() {
       h("button", { onclick: () => dialog.close() }, "Close"),
     ),
   )
-  dialog.showModal()
-}
-
-async function diffDialog(t) {
-  const files = await attempt(() => api("GET", `/api/threads/${t.id}/diff`))
-  if (!files) return
-  dialog.replaceChildren(
-    h("h2", {}, "Changes"),
-    files.length ? null : h("p", { class: "hint" }, "No changes compared with the main branch."),
-    ...files.map((f) =>
-      h(
-        "details",
-        { class: "diff" },
-        h("summary", {}, h("code", {}, f.file), h("span", { class: "ok" }, `+${f.additions}`), h("span", { class: "error" }, `-${f.deletions}`)),
-        h("pre", {}, f.patch.split("\n").map((line) => h("span", { class: line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "" }, `${line}\n`))),
-      ),
-    ),
-    h("div", { class: "actions" }, h("button", { onclick: () => dialog.close() }, "Close")),
-  )
-  for (const node of [...dialog.childNodes]) if (node.nodeType === 3) node.remove()
-  dialog.showModal()
+  if (!dialog.open) dialog.showModal()
 }
 
 readHash()

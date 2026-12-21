@@ -45,7 +45,7 @@ Then open http://127.0.0.1:4747 there.
 
 ## OpenCode apps
 
-The coordinator and threads are ordinary OpenCode sessions on a server at `127.0.0.1:4748`, so OpenCode's own web interface and apps can connect to it. Messages and approvals made there show up in Switchyard.
+The coordinator and threads are ordinary OpenCode sessions on a server at `127.0.0.1:4748`, so OpenCode's apps can connect to it. You do not need this for the browser: Switchyard already includes OpenCode's web interface. Messages and approvals made there show up in Switchyard.
 
 1. Give port 4748 its own https address, for example a second hostname on the tunnel.
 2. Set `SWITCHYARD_OPENCODE_URL` to that address and restart Switchyard.

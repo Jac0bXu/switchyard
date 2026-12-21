@@ -10,6 +10,8 @@ This is an independent project, not affiliated with Anthropic or OpenCode. It is
 
 - **Coordinator:** one long conversation per project. It can start, message, read, stop and resolve threads, and it is woken when a thread reports back.
 - **Threads:** separate OpenCode sessions. In a git repository, each gets its own worktree and branch. You can open any thread and talk to it directly.
+- **OpenCode's own interface:** every conversation opens in it, with live thinking and tool calls, pictures and files, changes, terminals and model choice.
+- **Plan usage:** see how much of your OpenCode Go allowance is used and when it resets.
 - **Shared context:** project instructions and memory reach the coordinator and every thread.
 - **Approvals:** in auto mode, the default, a safety check lets ordinary commands run and asks you about risky ones. Choose "Ask me first" for a project to approve each one yourself. The coordinator never can.
 - **Machines:** threads can run on this computer, another computer or a container.
@@ -48,6 +50,7 @@ Whoever can sign in can run commands as your user, so treat the password like an
 
 - The server listens only on this computer unless you change that.
 - **Auto mode reduces risk but can miss things.** Fixed rules always ask you about commands such as `sudo`, `git push`, reading key files, or deleting outside the project. A decision model (`SWITCHYARD_REVIEW_MODEL`) then compares the rest with the task. If either has doubts, or the check fails, you are asked. It sees the command, not what a script inside it does.
+- The check covers threads. Sessions you start yourself inside OpenCode's interface follow OpenCode's own rules, which run commands without asking.
 - Commands and the task are sent to that model's provider.
 - Commands run with everything your user account can do. Set `SWITCHYARD_APPROVAL=ask` to make new projects ask you about each one.
 - Asking is a check on mistakes, not a sandbox. Threads still edit files in their folder without asking, and an approved command can do anything your user can.
@@ -71,8 +74,9 @@ Switchyard starts an OpenCode server and adds a small plugin that gives the coor
 | `src/folders.js` | Finding and creating project folders |
 | `src/prompts.js` | Coordinator instructions and permission rules |
 | `src/server.js` | Web server and sign-in |
+| `src/proxy.js` | Serves OpenCode's interface behind that sign-in |
 | `opencode-plugin/` | The coordinator's tools, inside OpenCode |
-| `public/` | The interface, plain JavaScript with no build step |
+| `public/` | The projects and threads around it, plain JavaScript with no build step |
 
 ## Limits
 

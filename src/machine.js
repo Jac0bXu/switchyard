@@ -7,12 +7,6 @@ const EVENT_TYPES = [
   "session.execution.succeeded",
   "session.execution.failed",
   "session.execution.interrupted",
-  "session.text.delta",
-  "session.text.ended",
-  "session.tool.called",
-  "session.tool.success",
-  "session.tool.failed",
-  "session.inbox.delivered",
   "permission.asked",
   "permission.replied",
 ]
@@ -88,6 +82,8 @@ export class Machine {
       await sleep(250)
     }
   }
+  /** The OpenCode Go allowance used so far, or null when this server is not signed in to a plan. */
+  usage = async () => (await this.call("GET", "/api/experimental/usage/limits")).data?.go ?? null
   createSession = async (body) => (await this.call("POST", "/api/session", { body })).data
   shell = (id, command) => this.call("POST", `/api/session/${id}/shell`, { body: { command }, timeout: 60_000 })
   vcs = async (directory) =>
@@ -144,6 +140,12 @@ export class Machine {
   async prompt(id, directory, body) {
     await this.ready(directory)
     return this.call("POST", `/api/session/${id}/prompt`, { body })
+  }
+
+  /** Like prompt(), for text the user did not write. OpenCode shows only its description. */
+  async notify(id, directory, body) {
+    await this.ready(directory)
+    return this.call("POST", `/api/session/${id}/synthetic`, { body })
   }
 
   /** OpenCode loads a folder's tools in the background the first time the folder is used. */
