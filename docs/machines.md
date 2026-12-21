@@ -28,7 +28,7 @@ To use it, choose the machine when you create a project, or tell the coordinator
 
 ## A container
 
-[`worker/`](../worker) builds a container with OpenCode, git, Node and Python. It runs without root and sees none of your files, which makes it the right place for threads that run without approvals.
+[`worker/`](../worker) builds a container with OpenCode, git, Node and Python. It runs without root and sees none of your files, which makes it the right place for code you do not trust.
 
 ```bash
 WORKER_PASSWORD='choose-a-long-password' OPENCODE_API_KEY='your-key' docker compose -f worker/compose.yml up -d --build

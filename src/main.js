@@ -47,12 +47,14 @@ const local = new LocalMachine({
 const hub = new Hub({
   store,
   local,
+  home: os.homedir(),
+  projectsDir: path.resolve(env.SWITCHYARD_PROJECTS ?? path.join(os.homedir(), "projects")),
   defaults: {
-    coordinatorModel: env.SWITCHYARD_COORDINATOR_MODEL ?? "opencode-go/glm-5.3",
-    threadModel: env.SWITCHYARD_THREAD_MODEL ?? "opencode-go/glm-5.3",
+    coordinatorModel: env.SWITCHYARD_COORDINATOR_MODEL ?? "opencode-go/deepseek-v4.1-flash-fast",
+    threadModel: env.SWITCHYARD_THREAD_MODEL ?? "opencode-go/deepseek-v4.1-flash-fast",
     voiceModel: env.SWITCHYARD_VOICE_MODEL ?? "opencode-go/mimo-v2.6-flash",
-    approval: "ask",
-    maxThreads: 3,
+    approval: env.SWITCHYARD_APPROVAL === "ask" ? "ask" : "auto",
+    maxThreads: Number(env.SWITCHYARD_MAX_THREADS ?? 0),
     budget: Number(env.SWITCHYARD_BUDGET ?? 20),
   },
 })

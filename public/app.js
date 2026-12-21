@@ -549,9 +549,8 @@ function contextPane(p) {
     h(
       "section",
       {},
-      h("h3", {}, "Approvals"),
+      h("h3", {}, "Commands"),
       h("p", {}, p.approval === "auto" ? "Threads run commands without asking" : "Threads ask before running commands"),
-      h("p", {}, `Up to ${p.maxThreads} at once`),
     ),
     h("section", {}, h("h3", {}, "Instructions"), p.instructions ? markdown(p.instructions) : h("p", { class: "hint" }, "None yet")),
     h("button", { onclick: () => projectDialog(p) }, "Edit project"),
@@ -626,7 +625,7 @@ const machineSelect = (selected) =>
   h("select", { name: "machineID" }, state.machines.map((m) => h("option", { value: m.id, selected: m.id === selected }, m.name)))
 
 function modelInput(name, value) {
-  return h("input", { name, value, required: true, list: "models", spellcheck: false })
+  return h("input", { name, value, list: "models", spellcheck: false })
 }
 
 async function loadModels(list) {
@@ -635,38 +634,78 @@ async function loadModels(list) {
   list.replaceChildren(...models.map((m) => h("option", { value: m.id }, m.name)))
 }
 
+/** A menu of folders to choose from, so nobody has to know a path. */
+function folderField() {
+  const select = h("select", { name: "folder" })
+  const input = h("input", { name: "directory", placeholder: "/home/you/code/app", spellcheck: false, "aria-label": "Folder path" })
+  const hint = h("small", {})
+  const other = h("div", {}, input)
+  let create = null
+  const update = () => {
+    other.hidden = select.value !== "other"
+    input.required = !other.hidden
+    hint.textContent = select.value === "new" ? `Made for you in ${create}` : "Each thread works in its own copy when this is a git repository."
+  }
+  select.onchange = update
+  const load = async (machineID) => {
+    select.replaceChildren(h("option", { value: "" }, "Loading folders"))
+    const found = await attempt(() => api("GET", `/api/machines/${machineID}/folders`))
+    create = found?.create
+    select.replaceChildren(
+      ...[
+        create && h("option", { value: "new" }, "New folder"),
+        found?.folders.length > 0 && h("optgroup", { label: "Existing projects" }, found.folders.map((f) => h("option", { value: `path:${f}` }, f))),
+        h("option", { value: "other" }, "Another folder"),
+      ].filter(Boolean),
+    )
+    update()
+  }
+  return { load, node: h("div", { class: "field" }, field("Folder", select), other, hint) }
+}
+
 function projectDialog(p) {
   const d = p ?? state.defaults
   const models = h("datalist", { id: "models" })
+  const folder = !p && folderField()
+  const machine = !p && state.machines.length > 1 && machineSelect("local")
+  if (machine) machine.onchange = () => folder.load(machine.value)
   openDialog(
     p ? "Edit project" : "New project",
     [
       field("Name", h("input", { name: "name", required: true, maxLength: 120, value: p?.name ?? "" })),
-      !p && state.machines.length > 1 && field("Machine", machineSelect("local")),
-      !p && field("Folder", h("input", { name: "directory", required: true, placeholder: "/home/you/code/app", spellcheck: false }), "In a git repository, each thread gets its own worktree and branch."),
-      field("Instructions", h("textarea", { name: "instructions", rows: 4, maxLength: 16000, value: p?.instructions ?? "" }), "Given to the coordinator and every new thread."),
-      field("Coordinator model", modelInput("coordinatorModel", d.coordinatorModel)),
-      field("Thread model", modelInput("threadModel", d.threadModel)),
-      field(
-        "Approvals",
-        h(
-          "select",
-          { name: "approval" },
-          h("option", { value: "ask", selected: d.approval === "ask" }, "Ask before running commands"),
-          h("option", { value: "auto", selected: d.approval === "auto" }, "Run commands without asking"),
+      machine && field("Machine", machine),
+      folder && folder.node,
+      h(
+        "details",
+        { class: "more", open: Boolean(p) },
+        h("summary", {}, "More options"),
+        field("Instructions", h("textarea", { name: "instructions", rows: 4, maxLength: 16000, value: p?.instructions ?? "" }), "Given to the coordinator and every new thread."),
+        field("Coordinator model", modelInput("coordinatorModel", d.coordinatorModel)),
+        field("Thread model", modelInput("threadModel", d.threadModel)),
+        field(
+          "Commands",
+          h(
+            "select",
+            { name: "approval" },
+            h("option", { value: "auto", selected: d.approval === "auto" }, "Run without asking"),
+            h("option", { value: "ask", selected: d.approval === "ask" }, "Ask me first"),
+          ),
+          p ? "Applies to threads started from now on." : "Without asking, agents can do anything your user account can.",
         ),
-        "Without asking, agents can do anything your user account can. Use that on an isolated machine.",
       ),
-      field("Threads at once", h("input", { name: "maxThreads", type: "number", min: 1, max: 20, value: d.maxThreads })),
       models,
     ],
     p ? "Save" : "Create project",
-    async (values) => {
+    async ({ folder: choice, ...values }) => {
       if (p) return api("PATCH", `/api/projects/${p.id}`, values)
+      if (!choice) throw new Error("The folders are still loading")
+      if (choice === "new") delete values.directory
+      else if (choice !== "other") values.directory = choice.slice(5)
       const { id } = await api("POST", "/api/projects", values)
       go(id)
     },
   )
+  folder && folder.load("local")
   loadModels(models)
 }
 

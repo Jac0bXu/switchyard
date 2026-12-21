@@ -52,7 +52,7 @@ export const fakeConfig = (model) => ({
 })
 
 /** Runs the real app and the real OpenCode in a throwaway home folder. */
-export async function startApp() {
+export async function startApp(extra = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "switchyard-test-"))
   const model = await fakeModel()
   const port = await freePort()
@@ -64,6 +64,8 @@ export async function startApp() {
     SWITCHYARD_OPENCODE_PORT: String(opencodePort),
     SWITCHYARD_PASSWORD: PASSWORD,
     SWITCHYARD_VOICE_MODEL: "fake/model",
+    SWITCHYARD_APPROVAL: "ask",
+    ...extra,
     SWITCHYARD_COORDINATOR_MODEL: "fake/model",
     SWITCHYARD_THREAD_MODEL: "fake/model",
     SWITCHYARD_OPENCODE_CONFIG: JSON.stringify(fakeConfig(model)),

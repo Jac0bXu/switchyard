@@ -92,6 +92,35 @@ export class Machine {
   shell = (id, command) => this.call("POST", `/api/session/${id}/shell`, { body: { command }, timeout: 60_000 })
   vcs = async (directory) =>
     (await this.call("GET", "/api/vcs", { query: { "location[directory]": directory } })).data
+  /**
+   * Asks git itself. OpenCode's own answer is "no" until it has finished loading a folder, and a thread that believed
+   * it would work in the user's checkout. Anything but a clear answer is an error, never a "no".
+   */
+  async isRepository(directory) {
+    const session = await this.createSession({ title: "Switchyard folder check", location: { directory } })
+    try {
+      await this.shell(session.id, "LC_ALL=C git rev-parse --is-inside-work-tree")
+      let result
+      for (let i = 0; i < 80; i++) {
+        result = (await this.messages(session.id, 10)).find((m) => m.type === "shell")
+        if (result && result.status !== "running") break
+        await sleep(125)
+      }
+      const output = result?.output?.output?.trim() ?? ""
+      if (/not a git repository/.test(output)) return false
+      if (result?.exit !== 0 || output !== "true")
+        throw new MachineError(`${this.name}: could not check ${directory} with git: ${output || "no answer"}`, 502)
+    } finally {
+      await this.call("DELETE", `/api/session/${session.id}`).catch(() => {})
+    }
+    // Making a worktree needs OpenCode to have noticed the repository too.
+    for (let i = 0; i < 80; i++) {
+      if ((await this.vcs(directory))?.provider === "git") return true
+      await sleep(125)
+    }
+    throw new MachineError(`${this.name}: OpenCode did not recognize the git repository in ${directory}`, 504)
+  }
+
   transcribe = async (model, wav) =>
     (
       await this.call("POST", "/api/experimental/generate/transcription", {

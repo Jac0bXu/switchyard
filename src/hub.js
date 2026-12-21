@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events"
 import path from "node:path"
 import { Machine, MachineError } from "./machine.js"
 import { newID } from "./store.js"
+import { createRepository, findRepositories } from "./folders.js"
 import {
   COORDINATOR_PERMISSIONS,
   projectContext,
@@ -45,12 +46,14 @@ export const lastText = (messages) => {
  * "messages" (a conversation changed) and "delta" (streamed text).
  */
 export class Hub extends EventEmitter {
-  constructor({ store, local, defaults }) {
+  constructor({ store, local, defaults, home, projectsDir }) {
     super()
     this.setMaxListeners(0)
     this.store = store
     this.local = local
     this.defaults = defaults
+    this.home = home
+    this.projectsDir = projectsDir
     this.machines = new Map([[local.id, local]])
     for (const m of store.data.machines) this.machines.set(m.id, new Machine(m))
     this.permissions = new Map()
@@ -186,18 +189,13 @@ export class Hub extends EventEmitter {
       next.instructions = input.instructions
     }
     for (const key of ["coordinatorModel", "threadModel"])
-      if (input[key] !== undefined) {
+      if (input[key]) {
         parseModel(input[key])
         next[key] = input[key]
       }
     if (input.approval !== undefined) {
       if (!["ask", "auto"].includes(input.approval)) throw new UserError("Approval must be ask or auto")
       next.approval = input.approval
-    }
-    if (input.maxThreads !== undefined) {
-      const n = Number(input.maxThreads)
-      if (!Number.isInteger(n) || n < 1 || n > 20) throw new UserError("Threads at once must be between 1 and 20")
-      next.maxThreads = n
     }
     return next
   }
@@ -208,10 +206,13 @@ export class Hub extends EventEmitter {
       { id: newID("prj"), instructions: "", memory: [], budgetUsed: 0, created: now() },
     )
     project.machineID = input.machineID ?? "local"
-    const directory = requireText(input.directory, "Folder", 1000)
-    if (!path.posix.isAbsolute(directory)) throw new UserError("Folder must be an absolute path on the chosen machine")
-    // Confirms the folder exists there before anything is saved.
-    project.directory = (await this.machine(project.machineID).location(directory)).directory
+    const machine = this.machine(project.machineID)
+    if (input.directory) {
+      const directory = requireText(input.directory, "Folder", 1000)
+      if (!path.posix.isAbsolute(directory)) throw new UserError("Folder must be a full path on the chosen machine")
+      // Confirms the folder exists there before anything is saved.
+      project.directory = (await machine.location(directory)).directory
+    } else if (machine !== this.local) throw new UserError(`Choose a folder on "${machine.name}"`)
     const session = await this.local.createSession({
       title: `Coordinator: ${project.name}`,
       agent: "coordinator",
@@ -221,6 +222,9 @@ export class Hub extends EventEmitter {
       metadata: { switchyard: { project: project.id } },
     })
     project.sessionID = session.id
+    project.directory ??= await createRepository(this.projectsDir, project.name).catch((error) => {
+      throw new UserError(`Could not create a folder for the project: ${(error.stderr || error.message).trim()}`)
+    })
     await this.syncContext(project)
     this.projects.push(project)
     this.changed()
@@ -249,6 +253,14 @@ export class Hub extends EventEmitter {
     this.store.data.projects = this.projects.filter((p) => p !== project)
     this.store.data.threads = this.threads.filter((t) => t.projectID !== id)
     this.changed()
+  }
+
+  /** Folders to offer for a new project. New ones can be made only on this computer. */
+  async folders(machineID) {
+    const machine = this.machine(machineID)
+    if (machine === this.local) return { create: this.projectsDir, folders: await findRepositories(this.home) }
+    const known = await machine.call("GET", "/api/project")
+    return { create: null, folders: known.filter((p) => p.vcs && p.canonical !== "/").map((p) => p.canonical).sort() }
   }
 
   syncContext(project) {
@@ -303,10 +315,10 @@ export class Hub extends EventEmitter {
     return thread
   }
 
-  /** Starts queued threads while the project has free slots. */
+  /** Starts queued threads. There is no limit unless SWITCHYARD_MAX_THREADS sets one. */
   pump(project) {
     const mine = this.threads.filter((t) => t.projectID === project.id)
-    let free = project.maxThreads - mine.filter((t) => RUNNING.has(t.status)).length
+    let free = (this.defaults.maxThreads || Infinity) - mine.filter((t) => RUNNING.has(t.status)).length
     for (const thread of mine) {
       if (free <= 0) return
       if (thread.status !== "queued") continue
@@ -321,10 +333,8 @@ export class Hub extends EventEmitter {
     const machine = this.machine(thread.machineID)
     if (!thread.sessionID) {
       let directory = thread.base
-      // Before the folder has loaded, OpenCode reports a git repository as a plain folder, and the thread would
-      // then work in the user's own checkout.
       await machine.ready(directory)
-      if ((await machine.vcs(directory))?.provider === "git") {
+      if (await machine.isRepository(directory)) {
         const { project: repo } = await machine.location(directory)
         thread.branch = `switchyard/${thread.id.slice(4)}`
         directory = (

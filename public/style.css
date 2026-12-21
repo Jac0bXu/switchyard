@@ -99,6 +99,10 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 dialog form, .field { display: grid; gap: 14px; }
 .field { gap: 4px; }
 .field > span { font-weight: 600; font-size: 0.9rem; }
+.more summary { color: var(--muted); }
+.more[open] { display: grid; gap: 14px; }
+.more .field { margin-top: 14px; }
+[hidden] { display: none !important; }
 .diff { margin: 10px 0; }
 .diff summary span { margin-left: 8px; }
 .diff .add { color: var(--good); }

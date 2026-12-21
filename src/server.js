@@ -75,6 +75,7 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
         .filter((m) => m.enabled !== false && (!m.type || m.type === "chat"))
         .map((m) => ({ id: `${m.providerID}/${m.id}`, name: m.name }))
     }],
+    ["GET", "/api/machines/:id/folders", ({ id }) => hub.folders(id)],
     ["POST", "/api/pair", async () => ({ url: await hub.local.pair(), reachable: Boolean(hub.local.publicURL) })],
     // Three minutes of 16 kHz speech is about 8 MB as base64.
     ["POST", "/api/voice", (_, { audio }) => hub.transcribe(audio), 9_000_000],
