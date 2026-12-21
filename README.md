@@ -11,7 +11,7 @@ This is an independent project, not affiliated with Anthropic or OpenCode. It is
 - **Coordinator:** one long conversation per project. It can start, message, read, stop and resolve threads, and it is woken when a thread reports back.
 - **Threads:** separate OpenCode sessions. In a git repository, each gets its own worktree and branch. You can open any thread and talk to it directly.
 - **Shared context:** project instructions and memory reach the coordinator and every thread.
-- **Approvals:** by default, threads ask before running commands. Only you can approve, never the coordinator.
+- **Approvals:** threads run commands on their own by default. Choose "Ask me first" for a project to approve each one yourself; the coordinator never can.
 - **Machines:** threads can run on this computer, another computer or a container.
 - **Voice input:** speak a message, check the text, send it.
 - **Remote control:** use it from a phone or laptop through a tunnel.
@@ -35,6 +35,8 @@ npm start
 
 With a `.env` file, run `node --env-file=.env src/main.js` instead. Open http://127.0.0.1:4747 and sign in with the password it prints.
 
+To begin, create a project and give it a name. Switchyard makes a folder for it, or you can pick one of your existing git repositories.
+
 ## Use it from elsewhere
 
 - [Remote access](docs/remote-access.md): Cloudflare Tunnel, OpenCode apps, running as a service.
@@ -45,8 +47,9 @@ With a `.env` file, run `node --env-file=.env src/main.js` instead. Open http://
 Whoever can sign in can run commands as your user, so treat the password like an SSH key.
 
 - The server listens only on this computer unless you change that.
-- Asking before commands is a check on mistakes, not a sandbox. Threads can edit files in their folder without asking, and an approved command can do anything your user can.
-- Agents run as your user and may be able to read your OpenCode key and this app's data folder. For untrusted code, or to run without approvals, use the [container worker](docs/machines.md#a-container).
+- **By default, agents run commands without asking, with everything your user account can do.** Set a project to "Ask me first", or set `SWITCHYARD_APPROVAL=ask` for all new projects, to approve commands yourself.
+- Asking is a check on mistakes, not a sandbox. Threads still edit files in their folder without asking, and an approved command can do anything your user can.
+- Agents run as your user and may be able to read your OpenCode key and this app's data folder. For untrusted code, use the [container worker](docs/machines.md#a-container).
 - Threads read files and web pages that may try to steer them. Review changes before you merge.
 
 ## How it works
@@ -62,6 +65,7 @@ Switchyard starts an OpenCode server and adds a small plugin that gives the coor
 | --- | --- |
 | `src/hub.js` | Projects, threads, reports, coordinator tools |
 | `src/machine.js` | Everything that talks to OpenCode |
+| `src/folders.js` | Finding and creating project folders |
 | `src/prompts.js` | Coordinator instructions and permission rules |
 | `src/server.js` | Web server and sign-in |
 | `opencode-plugin/` | The coordinator's tools, inside OpenCode |

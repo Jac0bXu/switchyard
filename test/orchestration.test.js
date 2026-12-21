@@ -7,7 +7,7 @@ import { startApp, makeRepo, until } from "./helpers.js"
 
 let app, repo, id
 before(async () => {
-  app = await startApp()
+  app = await startApp({ SWITCHYARD_MAX_THREADS: "2" })
   repo = makeRepo(path.join(app.home, "repo"))
   id = (await app.api("POST", "/api/projects", { name: "Demo", directory: repo, instructions: "USE TABS" })).id
 })
@@ -78,7 +78,7 @@ test("a finished thread can be messaged again and keeps its session", async () =
 })
 
 test("extra threads wait for a free slot, and stopping frees it", async () => {
-  await app.api("PATCH", `/api/projects/${id}`, { maxThreads: 1 })
+  await app.api("POST", `/api/projects/${id}/threads`, { title: "zeroth", brief: "SLOW" })
   await app.api("POST", `/api/projects/${id}/threads`, { title: "first", brief: "SLOW" })
   await app.api("POST", `/api/projects/${id}/threads`, { title: "second", brief: "quick" })
   assert.equal((await threadNamed("second")).status, "queued")
