@@ -91,6 +91,8 @@ export async function review({ request, input, task, directory, ports, decide })
   try {
     answers = await decide(evidence, QUESTIONS.map((q) => q.question))
   } catch (error) {
+    if (/model not found/i.test(error.message))
+      return ask("The safety check has no model. Set SWITCHYARD_REVIEW_MODEL to a decision model you can use")
     return ask(`The safety check did not work: ${error.message}`)
   }
   let worst = { probability: -1 }

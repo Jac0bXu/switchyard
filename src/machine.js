@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import path from "node:path"
+import { createServer } from "node:net"
 import { createRequire } from "node:module"
 
 const EVENT_TYPES = [
@@ -173,8 +174,11 @@ export class Machine {
   setInstructions = (id, key, value) =>
     this.call("PUT", `/api/experimental/session/${id}/instructions/entries/${key}`, { body: { value } })
   createWorktree = (body) => this.call("POST", "/api/worktree", { body, timeout: 120_000 })
-  diff = async (directory) =>
-    (await this.call("GET", "/api/vcs/diff", { query: { "location[directory]": directory, mode: "branch" } })).data
+  /** What is committed since the thread's branch left `base`. */
+  diff = async (directory, base) =>
+    (await this.call("GET", "/api/vcs/diff", { query: { "location[directory]": directory, mode: "committed", base } })).data
+  uncommitted = async (directory) =>
+    (await this.call("GET", "/api/vcs/status", { query: { "location[directory]": directory } })).data
 
   /** Streams events until stop(). onConnect also runs after a reconnect, because missed events are not replayed. */
   async listen({ onConnect, onEvent, onChange }) {
@@ -236,6 +240,13 @@ export class Machine {
   }
 }
 
+const isFree = (port) =>
+  new Promise((resolve) => {
+    const probe = createServer()
+    probe.once("error", () => resolve(false))
+    probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)))
+  })
+
 export const opencodeBinary = () => {
   if (process.env.SWITCHYARD_OPENCODE_BIN) return process.env.SWITCHYARD_OPENCODE_BIN
   const manifest = createRequire(import.meta.url).resolve("@opencode/cli/package.json")
@@ -264,6 +275,13 @@ export class LocalMachine extends Machine {
   async start() {
     if (this.stopped) return
     const { port } = this
+    // The previous one may still be shutting down after a restart.
+    for (let i = 0; !(await isFree(port)); i++) {
+      if (this.stopped) return
+      if (i === 20) console.error(`Port ${port} is in use, and OpenCode needs it. Stop the other program, or set SWITCHYARD_OPENCODE_PORT.`)
+      await sleep(500)
+    }
+    if (this.stopped) return
     // The hub's own login password must not reach agents through their environment.
     const { SWITCHYARD_PASSWORD: _, ...inherited } = process.env
     const child = spawn(opencodeBinary(), ["serve", "--hostname", "127.0.0.1", "--port", String(port)], {

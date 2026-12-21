@@ -12,7 +12,7 @@ const text = (description) => ({ type: "string", description })
 const thread_id = text("The thread's id, such as thr_0a1b2c3d4e5f")
 
 const tools = [
-  ["list_threads", "List this project's threads and their status.", { include_resolved: { type: "boolean" } }, []],
+  ["list_threads", "List this project's threads, with status and branch. Resolved ones are left out unless include_resolved is true; include them before you say that some work or branch does not exist.", { include_resolved: { type: "boolean" } }, []],
   [
     "start_thread",
     "Start a new agent thread with its own context and, in a git repository, its own worktree and branch. Returns at once; you receive a <thread-report> when it finishes.",
@@ -31,9 +31,9 @@ const tools = [
     { thread_id, message: text("The message") },
     ["thread_id", "message"],
   ],
-  ["read_thread", "Read the recent transcript of a thread.", { thread_id }, ["thread_id"]],
+  ["read_thread", "Read the recent transcript of a thread, with shortened tool output. Use it to check what a report claims.", { thread_id }, ["thread_id"]],
   ["stop_thread", "Stop a running or queued thread.", { thread_id }, ["thread_id"]],
-  ["resolve_thread", "Mark a finished thread as done.", { thread_id }, ["thread_id"]],
+  ["resolve_thread", "Mark a thread as done and hide it from list_threads. Its branch is kept, but not merged.", { thread_id }, ["thread_id"]],
   ["list_machines", "List the computers threads can run on.", {}, []],
   [
     "remember",

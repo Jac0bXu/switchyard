@@ -64,7 +64,11 @@ const hub = new Hub({
 
 const server = createApp({ hub, password: login.value, sessionKey: store.secret("session-key", 32).value, toolToken })
 server.once("error", (error) => {
-  console.error(`Cannot listen on ${host}:${port}: ${error.message}`)
+  console.error(
+    error.code === "EADDRINUSE"
+      ? `Port ${port} is in use. Stop the other program, or set SWITCHYARD_PORT.`
+      : `Cannot listen on ${host}:${port}: ${error.message}`,
+  )
   process.exit(1)
 })
 server.listen(port, host, async () => {

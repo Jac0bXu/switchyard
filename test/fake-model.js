@@ -55,6 +55,10 @@ function script(body) {
   const text = textOf(last)
   const coordinator = body.tools?.some((t) => t.function.name === "start_thread")
   if (JSON.stringify(last).includes("input_audio")) return { text: " add a login page " }
+  // Keeps starting threads until a tool refuses.
+  const repeat = coordinator && body.messages.findLast((m) => m.role === "user" && !textOf(m).includes("<thread-report"))
+  if (repeat && textOf(repeat).includes("REPEAT") && !text.includes("ask the user") && !text.includes("<thread-report"))
+    return { tool: "start_thread", args: { title: "again", brief: "say hi" } }
   if (last.role === "tool") return { text: coordinator ? `TOOL SAID ${text}` : `WORK DONE ${text}` }
   if (coordinator) {
     if (text.includes("<thread-report")) return { text: "REPORT RECEIVED" }

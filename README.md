@@ -31,6 +31,8 @@ Connect your OpenCode account, either way:
 - Run `npx opencode`, type `/connect`, choose OpenCode and sign in.
 - Or copy `.env.example` to `.env` and set `OPENCODE_API_KEY`.
 
+Not using OpenCode Go? Choose your models under "More options" when you create a project, and set `SWITCHYARD_REVIEW_MODEL` in `.env` to a decision model your provider offers. Without one, auto mode asks you about almost every command. Voice input needs `SWITCHYARD_VOICE_MODEL`.
+
 ```bash
 npm start
 ```

@@ -103,7 +103,7 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
     ["GET", "/api/threads/:id/diff", ({ id }) => {
       const thread = hub.thread(id)
       if (!thread.isolated) throw new UserError("Changes can be shown only for threads with their own worktree")
-      return hub.machine(thread.machineID).diff(thread.directory)
+      return hub.machine(thread.machineID).diff(thread.directory, thread.from)
     }],
     ["POST", "/api/threads/:id/permissions/:request", ({ id, request }, { decision }) =>
       hub.decide(id, request, decision)],
