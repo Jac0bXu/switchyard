@@ -28,10 +28,10 @@ function h(tag, props = {}, ...children) {
 }
 
 function notify(text) {
-  toast.textContent = text
   // Shown again each time, so that it is above a dialog opened since.
   if (toast.matches(":popover-open")) toast.hidePopover()
   toast.showPopover()
+  toast.textContent = text
   clearTimeout(notify.timer)
   notify.timer = setTimeout(() => toast.hidePopover(), 6000)
 }
@@ -73,7 +73,10 @@ function readHash() {
   view = { project: projectID || null, thread: threadID || null }
 }
 const hashOf = (projectID, threadID) => (threadID ? `${projectID}/${threadID}` : (projectID ?? ""))
-const go = (projectID, threadID) => (location.hash = hashOf(projectID, threadID))
+const go = (projectID, threadID) => {
+  menu(false)
+  location.hash = hashOf(projectID, threadID)
+}
 
 window.addEventListener("hashchange", () => {
   readHash()
@@ -85,6 +88,8 @@ window.addEventListener("hashchange", () => {
 function menu(open) {
   if (app.classList.contains("menu") === open) return
   app.classList.toggle("menu", open)
+  document.getElementById("main").inert = open
+  document.querySelector(".menu-button").setAttribute("aria-expanded", String(open))
   document.querySelector(open ? "#side [aria-current], #side button" : ".menu-button")?.focus()
 }
 window.addEventListener("keydown", (event) => event.key === "Escape" && !dialog.open && menu(false))
@@ -118,21 +123,18 @@ function offline(lost) {
   else if (state) offline.timer = setTimeout(() => (bar.hidden = false), 3000)
 }
 
-const canNotify = "Notification" in window
+// Android allows notifications only from a service worker, so they are not offered there.
+const canNotify = "Notification" in window && !/Android/.test(navigator.userAgent)
 
 /** Tells the user what happened while they were looking at something else. */
 function alertUser(before) {
   if (!canNotify || Notification.permission !== "granted" || (!document.hidden && document.hasFocus())) return
   const show = (title, body, hash) => {
-    try {
-      const note = new Notification(title, { body, tag: hash })
-      note.onclick = () => {
-        window.focus()
-        location.hash = hash
-        note.close()
-      }
-    } catch {
-      // Android allows these only from a service worker.
+    const note = new Notification(title, { body, tag: hash })
+    note.onclick = () => {
+      window.focus()
+      location.hash = hash
+      note.close()
     }
   }
   for (const t of state.threads) {
@@ -188,7 +190,7 @@ function render() {
     app.className = "shell"
     app.replaceChildren(
       h("nav", { id: "side", "aria-label": "Projects and threads" }),
-      h("section", { id: "main" }, h("header", { id: "head" }), h("div", { id: "approvals" }), h("div", { id: "stage" })),
+      h("section", { id: "main" }, h("header", { id: "head" }), h("div", { id: "approvals", role: "status" }), h("div", { id: "stage" })),
       h("div", { id: "shade", onclick: () => menu(false) }),
     )
   }
@@ -281,10 +283,10 @@ function renderSide() {
   const look = nodes.map((node) => node.outerHTML).join("")
   if (look === renderSide.look && side.firstChild) return
   renderSide.look = look
-  const scroll = side.querySelector(".list")?.scrollTop ?? 0
+  const scroll = [side.scrollTop, side.querySelector(".list")?.scrollTop ?? 0]
   const focused = side.contains(document.activeElement) && document.activeElement.dataset.key
   side.replaceChildren(...nodes)
-  list.scrollTop = scroll
+  ;[side.scrollTop, list.scrollTop] = scroll
   if (focused) side.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true })
 }
 
@@ -350,16 +352,20 @@ function renderHead() {
   const parts = [
     h(
       "button",
-      { class: "menu-button", "aria-label": `Projects and threads${elsewhere ? `, ${elsewhere} waiting for you` : ""}`, "aria-expanded": String(app.classList.contains("menu")), onclick: () => menu(true) },
+      { class: "menu-button", "data-key": "menu", "aria-label": `Projects and threads${elsewhere ? `, ${elsewhere} waiting for you` : ""}`, "aria-expanded": String(app.classList.contains("menu")), onclick: () => menu(true) },
       "Menu",
       elsewhere > 0 && h("span", { class: "badge" }, String(elsewhere)),
     ),
     h("div", { class: "title" }, h("h2", {}, t?.title ?? p?.name ?? (view.project === "opencode" ? "OpenCode" : "Switchyard")), about && h("p", { class: p?.error && !t ? "error" : "" }, about)),
     speak.button,
-    busy && h("button", { onclick: () => attempt(() => api("POST", `${base}/stop`)) }, "Stop"),
-    t && ["review", "failed", "stopped"].includes(t.status) && h("button", { onclick: () => attempt(() => api("POST", `${base}/resolve`)) }, "Resolve"),
-    p && !t && h("button", { onclick: () => contextDialog(p) }, "Settings"),
+    busy && h("button", { "data-key": "stop", onclick: () => attempt(() => api("POST", `${base}/stop`)) }, "Stop"),
+    t && ["review", "failed", "stopped"].includes(t.status) && h("button", { "data-key": "resolve", onclick: () => attempt(() => api("POST", `${base}/resolve`)) }, "Resolve"),
+    p && !t && h("button", { "data-key": "settings", onclick: () => contextDialog(project()) }, "Settings"),
   ].filter(Boolean)
+  const look = `${key} ${parts.filter((part) => part !== speak.button).map((part) => part.outerHTML).join("")}`
+  if (look === renderHead.look && head.firstChild) return
+  renderHead.look = look
+  const focused = head.contains(document.activeElement) && document.activeElement.dataset.key
   // Moving the voice button would drop its focus, so only what is around it is replaced.
   if (speak.button?.parentElement === head) {
     while (head.firstChild !== speak.button) head.firstChild.remove()
@@ -368,16 +374,22 @@ function renderHead() {
     speak.button.before(...parts.slice(0, at))
     speak.button.after(...parts.slice(at + 1))
   } else head.replaceChildren(...parts)
+  if (focused) head.querySelector(`[data-key="${focused}"]`)?.focus()
 }
 
 /** OpenCode's interface shows the request and its buttons. This adds what only Switchyard knows. */
 function renderApprovals() {
   const requests = state.permissions.filter((r) => r.threadID === view.thread && r.reason)
-  document.getElementById("approvals").replaceChildren(
+  const area = document.getElementById("approvals")
+  // Screen readers read it out again whenever it is replaced.
+  const look = JSON.stringify(requests)
+  if (look === area.dataset.look) return
+  area.dataset.look = look
+  area.replaceChildren(
     ...requests.map((r) =>
       h(
         "div",
-        { class: "approval", role: "status" },
+        { class: "approval" },
         h("strong", {}, `The safety check stopped this. ${r.reason}.`),
         r.command && h("pre", {}, r.command),
         h("p", { class: "hint" }, "Answer below. In auto mode, \"Allow always\" allows it once."),
@@ -574,10 +586,21 @@ function voiceButton(path) {
 
 const field = (label, control, hint) => h("label", { class: "field" }, h("span", {}, label), control, hint && h("small", {}, hint))
 
+/** Shows these in the dialog, and gives the keyboard back to where it was when the dialog closes. */
+function present(...nodes) {
+  dialog.replaceChildren(...nodes)
+  dialog.querySelector("h2").id = "dialog-title"
+  if (dialog.open) return
+  present.from = document.activeElement?.dataset.key
+  dialog.showModal()
+}
+// The button that opened it may have been replaced by an update since.
+dialog.addEventListener("close", () => document.activeElement === document.body && document.querySelector(`[data-key="${present.from}"]`)?.focus())
+
 function openDialog(title, fields, action, submit) {
   const error = h("p", { class: "error", role: "alert" })
   const button = h("button", { class: "primary" }, action)
-  dialog.replaceChildren(
+  present(
     h(
       "form",
       {
@@ -600,7 +623,6 @@ function openDialog(title, fields, action, submit) {
       h("div", { class: "actions" }, h("button", { type: "button", onclick: () => dialog.close() }, "Cancel"), button),
     ),
   )
-  if (!dialog.open) dialog.showModal()
 }
 
 dialog.addEventListener("keydown", (event) => {
@@ -749,7 +771,7 @@ function machineDialog() {
 }
 
 function contextDialog(p) {
-  dialog.replaceChildren(
+  present(
     h("h2", {}, p.name),
     h("h3", {}, "Folder"),
     h("p", { class: "path" }, p.directory),
@@ -780,7 +802,6 @@ function contextDialog(p) {
       h("button", { class: "primary", onclick: () => projectDialog(p) }, "Edit"),
     ),
   )
-  if (!dialog.open) dialog.showModal()
 }
 
 async function removeProject(p) {
@@ -791,7 +812,7 @@ async function removeProject(p) {
 }
 
 function machinesDialog() {
-  dialog.replaceChildren(
+  present(
     h("h2", {}, "Machines"),
     ...state.machines.map((m) =>
       h(
@@ -804,13 +825,12 @@ function machinesDialog() {
     ),
     h("div", { class: "actions" }, h("button", { onclick: () => dialog.close() }, "Close"), h("button", { class: "primary", onclick: () => machineDialog() }, "Add machine")),
   )
-  if (!dialog.open) dialog.showModal()
 }
 
 async function pairDialog() {
   const pair = await attempt(() => api("POST", "/api/pair"))
   if (!pair) return
-  dialog.replaceChildren(
+  present(
     h("h2", {}, "Connect an OpenCode app"),
     h("p", {}, "Open this link on the other device, or paste it as the server address in an OpenCode app. It works once and expires in 5 minutes."),
     h("pre", {}, pair.url),
@@ -823,7 +843,6 @@ async function pairDialog() {
       h("button", { onclick: () => dialog.close() }, "Close"),
     ),
   )
-  if (!dialog.open) dialog.showModal()
 }
 
 readHash()
