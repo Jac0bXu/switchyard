@@ -43,8 +43,8 @@ export const lastText = (messages) => {
 }
 
 /**
- * Projects, threads and the coordinator. Events: "state" (anything listed by snapshot() changed),
- * "messages" (a conversation changed) and "delta" (streamed text).
+ * Projects, threads and the coordinator. Emits "state" when anything listed by snapshot() changed. Conversations are
+ * not part of it: the browser reads those from OpenCode itself (see proxy.js).
  */
 export class Hub extends EventEmitter {
   constructor({ store, local, defaults, home, projectsDir, ports }) {
@@ -282,7 +282,6 @@ export class Hub extends EventEmitter {
     project.budgetUsed = 0
     project.budgetMark = sent?.data?.id
     this.changed()
-    this.emit("messages", { sessionID: project.sessionID })
   }
 
   async forget(projectID, memoryID) {
@@ -417,7 +416,6 @@ export class Hub extends EventEmitter {
         this.set(thread, { status: "queued" })
       }
       this.pump(project)
-      this.emit("messages", { sessionID: thread.sessionID })
       return thread
     })
   }
@@ -464,6 +462,36 @@ export class Hub extends EventEmitter {
     else this.emit("state")
   }
 
+  /**
+   * Runs before a request from OpenCode's interface is passed on, and returns a new body if it must change. Messages
+   * and answers sent there have to mean the same as ones sent through the hub.
+   */
+  async beforeForward({ machineID, path: route }, method, read) {
+    if (method !== "POST") return
+    const [, sessionID, action] = /^\/api\/session\/([\w-]+)\/(prompt|permission\/[\w-]+\/reply)$/.exec(route) ?? []
+    if (!sessionID) return
+    const machine = this.machine(machineID)
+    const thread = this.threads.find((t) => t.sessionID === sessionID && t.machineID === machineID)
+    if (action === "prompt") {
+      const project = machine === this.local && this.projects.find((p) => p.sessionID === sessionID)
+      if (project) {
+        await machine.ready(machine.dir)
+        project.budgetUsed = 0
+        this.changed()
+      } else if (thread) {
+        await machine.ready(thread.directory)
+        await machine.setPermissions(sessionID, threadPermissions(this.project(thread.projectID).approval))
+        thread.prompted = now()
+        if (!RUNNING.has(thread.status)) this.set(thread, { status: "working" })
+      }
+      return
+    }
+    const body = await read()
+    // A standing approval would go around the check from then on.
+    if (body.decision === "always" && thread && this.project(thread.projectID).approval === "auto") body.decision = "once"
+    return body
+  }
+
   clearPermissions(sessionID) {
     for (const [id, p] of this.permissions) if (p.sessionID === sessionID) this.permissions.delete(id)
     for (const [key, r] of this.reviews) if (r.sessionID === sessionID) this.reviews.delete(key)
@@ -479,8 +507,6 @@ export class Hub extends EventEmitter {
     const coordinator = machine === this.local && this.projects.find((p) => p.sessionID === sessionID)
     if (!thread && !coordinator) return
 
-    if (type === "session.text.delta")
-      return this.emit("delta", { sessionID, messageID: data.assistantMessageID, ordinal: data.ordinal, text: data.delta })
     if (type === "permission.asked") return thread && this.asked(thread, data)
     if (type === "permission.replied") return this.answered(data.requestID)
     if (type.startsWith("session.execution.")) {
@@ -494,7 +520,6 @@ export class Hub extends EventEmitter {
         if (!RUNNING.has(thread.status) && thread.status !== "stopped") this.set(thread, { status: "working" })
       } else this.settle(thread, OUTCOME[type.split(".").pop()], data.error)
     }
-    this.emit("messages", { sessionID })
   }
 
   /** The user answers in "ask" mode. In "auto" mode the check does, and passes on only what it stops. */
@@ -582,12 +607,12 @@ export class Hub extends EventEmitter {
 
   async report(project, thread) {
     try {
-      await this.local.prompt(project.sessionID, this.local.dir, {
+      await this.local.notify(project.sessionID, this.local.dir, {
         text: threadReport(thread, thread.report ?? ""),
+        description: `${thread.title}: ${{ review: "reported", failed: "failed", stopped: "stopped" }[thread.status] ?? thread.status}`,
         delivery: "queue",
         metadata: { switchyard: { report: thread.id, title: thread.title, status: thread.status } },
       })
-      this.emit("messages", { sessionID: project.sessionID })
     } catch (error) {
       console.error(`Could not deliver the report of ${thread.id}:`, error.message)
     }
