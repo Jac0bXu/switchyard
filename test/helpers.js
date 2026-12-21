@@ -48,6 +48,12 @@ export const fakeConfig = (model) => ({
       settings: { baseURL: model.url, apiKey: "none" },
       models: { model: { name: "Fake", capabilities: { tools: true, input: ["text", "audio"], output: ["text"] } } },
     },
+    judge: {
+      name: "Judge",
+      package: "@opencode/ai/providers/openai-compatible/decisions",
+      settings: { baseURL: model.url, apiKey: "none" },
+      models: { model: { name: "Judge", type: "decision", capabilities: { tools: false, input: ["text"], output: ["text"] } } },
+    },
   },
 })
 
@@ -64,6 +70,7 @@ export async function startApp(extra = {}) {
     SWITCHYARD_OPENCODE_PORT: String(opencodePort),
     SWITCHYARD_PASSWORD: PASSWORD,
     SWITCHYARD_VOICE_MODEL: "fake/model",
+    SWITCHYARD_REVIEW_MODEL: "judge/model",
     SWITCHYARD_APPROVAL: "ask",
     ...extra,
     SWITCHYARD_COORDINATOR_MODEL: "fake/model",

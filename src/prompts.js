@@ -21,29 +21,33 @@ export const COORDINATOR_PERMISSIONS = [
   { action: "switchyard", resource: "*", effect: "allow" },
 ]
 
-/** Threads never get the coordinator's tools, whatever the approval mode. */
+/**
+ * Threads never get the coordinator's tools, whatever the approval mode. In auto mode Switchyard answers the requests
+ * these rules cause (see review.js); otherwise the user does.
+ */
 export function threadPermissions(approval) {
   const rules = [
     { action: "switchyard", resource: "*", effect: "deny" },
     // Nobody is watching a question dialog; a thread asks by ending its turn with the question.
     { action: "question", resource: "*", effect: "deny" },
+    // A helper agent has its own session, whose approval requests nobody here would see.
+    { action: "subagent", resource: "*", effect: "deny" },
+    { action: "shell", resource: "*", effect: "ask" },
+    ...["git status *", "git diff *", "git log *", "ls *", "pwd"].map((resource) => ({
+      action: "shell",
+      resource,
+      effect: "allow",
+    })),
+    // Last match wins, so keep chained and redirected commands behind a prompt.
+    ...["*;*", "*&*", "*|*", "*>*", "*<*", "*`*", "*$(*", "*\n*", "*--output*", "*--ext-diff*"].map((resource) => ({
+      action: "shell",
+      resource,
+      effect: "ask",
+    })),
+    { action: "external_directory", resource: "*", effect: "ask" },
   ]
-  if (approval !== "auto")
-    rules.push(
-      { action: "shell", resource: "*", effect: "ask" },
-      ...["git status *", "git diff *", "git log *", "ls *", "pwd"].map((resource) => ({
-        action: "shell",
-        resource,
-        effect: "allow",
-      })),
-      // Last match wins, so keep chained and redirected commands behind a prompt.
-      ...["*;*", "*&*", "*|*", "*>*", "*<*", "*`*", "*$(*", "*\n*", "*--output*", "*--ext-diff*"].map((resource) => ({
-        action: "shell",
-        resource,
-        effect: "ask",
-      })),
-      { action: "external_directory", resource: "*", effect: "ask" },
-    )
+  // A web address can carry data out. Asking the user about each one would be too much, so only auto mode checks them.
+  if (approval === "auto") rules.push({ action: "webfetch", resource: "*", effect: "ask" })
   return rules
 }
 

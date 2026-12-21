@@ -49,10 +49,13 @@ const hub = new Hub({
   local,
   home: os.homedir(),
   projectsDir: path.resolve(env.SWITCHYARD_PROJECTS ?? path.join(os.homedir(), "projects")),
+  // Agents must not reach the servers that decide what they may do.
+  ports: [port, local.port],
   defaults: {
     coordinatorModel: env.SWITCHYARD_COORDINATOR_MODEL ?? "opencode-go/deepseek-v4.1-flash-fast",
     threadModel: env.SWITCHYARD_THREAD_MODEL ?? "opencode-go/deepseek-v4.1-flash-fast",
     voiceModel: env.SWITCHYARD_VOICE_MODEL ?? "opencode-go/mimo-v2.6-flash",
+    reviewModel: env.SWITCHYARD_REVIEW_MODEL ?? "opencode-go/jev-1.16",
     approval: env.SWITCHYARD_APPROVAL === "ask" ? "ask" : "auto",
     maxThreads: Number(env.SWITCHYARD_MAX_THREADS ?? 0),
     budget: Number(env.SWITCHYARD_BUDGET ?? 20),

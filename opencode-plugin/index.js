@@ -47,6 +47,11 @@ export default {
   id: "switchyard",
   async setup(ctx) {
     if (!hub || !token) throw new Error("Switchyard's plugin only works in the OpenCode server that Switchyard starts")
+    // With this server's password a command could approve its own requests.
+    await ctx.shell.hook("create.before", (event) => {
+      for (const name of new Set([...Object.keys(process.env), ...Object.keys(event.env)]))
+        if (/^SWITCHYARD_|^OPENCODE_(PASSWORD|API_KEY|CONFIG_CONTENT)$/.test(name)) event.env[name] = undefined
+    })
     await ctx.tool.transform((editor) => {
       for (const [name, description, properties, required] of tools)
         editor.add({
