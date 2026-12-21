@@ -303,6 +303,34 @@ function renderApprovals() {
 }
 
 /** The conversation itself is OpenCode's own interface, opened on the right session. */
+/**
+ * OpenCode draws its first frames at a lower resolution, which looks blurry on sharp screens.
+ * Keep its page covered until it draws at the screen's own resolution. Never wait long for that:
+ * it may stay lower on a slow computer.
+ */
+function showWhenSharp(frame) {
+  frame.classList.add("opening")
+  const started = Date.now()
+  let drawn = 0
+  const timer = setInterval(() => {
+    let widest = 0
+    try {
+      const page = frame.contentDocument
+      const loading = page.getElementById("shell-skeleton")
+      // Canvases exist, at a default size, before anything is drawn on them.
+      if (page.URL !== "about:blank" && !(loading && !loading.hidden))
+        for (const canvas of page.querySelectorAll("canvas")) widest = Math.max(widest, canvas.width)
+    } catch {
+      // Not readable: the limit below shows it.
+    }
+    if (widest) drawn ||= Date.now()
+    const sharp = widest && frame.clientWidth && widest >= frame.clientWidth * devicePixelRatio * 0.97
+    if (frame.isConnected && !sharp && !(drawn && Date.now() - drawn > 2000) && Date.now() - started < 15000) return
+    clearInterval(timer)
+    frame.classList.remove("opening")
+  }, 30)
+}
+
 function renderStage() {
   const stage = document.getElementById("stage")
   const p = project()
@@ -328,6 +356,7 @@ function renderStage() {
     if (!frame) {
       frame = h("iframe", { title: "Conversation", allow: "microphone; clipboard-read; clipboard-write; fullscreen", src: wanted.src })
       stage.append(frame)
+      showWhenSharp(frame)
     }
     frames.delete(wanted.key)
     frames.set(wanted.key, frame)

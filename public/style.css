@@ -83,8 +83,10 @@ progress::-moz-progress-bar { background: var(--accent); }
 .approval { display: grid; gap: 8px; border: 1px solid var(--warn); border-radius: 8px; padding: 12px; background: var(--panel); }
 .approval pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; }
 .mic.recording { border-color: var(--bad); color: var(--bad); }
-#stage { flex: 1; min-height: 0; display: flex; }
+#stage { flex: 1; min-height: 0; display: flex; position: relative; }
 #stage iframe { flex: 1; width: 100%; height: 100%; border: 0; }
+#stage iframe.opening { opacity: 0; }
+#stage:has(iframe.opening:not([hidden]))::before { content: "Loading"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); }
 .empty { margin: auto; max-width: 420px; padding: 24px; display: grid; gap: 12px; justify-items: start; overflow-wrap: anywhere; }
 #shade { display: none; }
 
