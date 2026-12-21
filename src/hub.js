@@ -438,7 +438,8 @@ export class Hub extends EventEmitter {
 
   /** People remove worktrees to clean up, and OpenCode would then run the thread without a folder. */
   async checkWorktree(machine, thread) {
-    if (!thread.isolated || (await machine.vcs(thread.directory))?.branch?.current) return
+    // Asks the computer itself. OpenCode can remember a folder that is gone.
+    if (!thread.isolated) return
     const { output } = await machine.run(thread.base, `test -d '${thread.directory.replaceAll("'", "'\\''")}' || echo GONE`)
     if (output === "GONE") throw new UserError(`Its folder ${thread.directory} was removed. Start a new thread, and name the branch ${thread.branch} in its task if the work should go on.`)
   }
