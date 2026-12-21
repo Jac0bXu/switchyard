@@ -11,6 +11,7 @@ const FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
 }
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000
 const SECURITY_HEADERS = {

@@ -4,12 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Switchyard</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/app.js"></script>
   </head>
   <body>
     <main id="app"></main>
     <dialog id="dialog"></dialog>
-    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="toast" role="status" popover="manual"></div>
+    <div id="offline" role="status" hidden>Connection lost. Reconnecting.</div>
   </body>
 </html>

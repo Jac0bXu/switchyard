@@ -10,6 +10,7 @@ let source = null
 const frames = new Map()
 const KEEP_FRAMES = matchMedia("(max-width: 800px)").matches ? 1 : 4
 
+/** Groups in the list, what needs the user first. */
 const ORDER = ["waiting", "failed", "review", "working", "queued", "stopped"]
 const LABEL = { waiting: "Needs approval", review: "Reported", failed: "Failed", working: "Working", queued: "Queued", stopped: "Stopped", resolved: "Resolved" }
 
@@ -28,9 +29,11 @@ function h(tag, props = {}, ...children) {
 
 function notify(text) {
   toast.textContent = text
-  toast.className = "show"
+  // Shown again each time, so that it is above a dialog opened since.
+  if (toast.matches(":popover-open")) toast.hidePopover()
+  toast.showPopover()
   clearTimeout(notify.timer)
-  notify.timer = setTimeout(() => (toast.className = ""), 6000)
+  notify.timer = setTimeout(() => toast.hidePopover(), 6000)
 }
 
 async function api(method, path, body) {
@@ -60,6 +63,7 @@ const attempt = async (work) => {
 const project = () => state?.projects.find((p) => p.id === view.project)
 const thread = () => state?.threads.find((t) => t.id === view.thread)
 const threadsOf = (id) => state.threads.filter((t) => t.projectID === id)
+const waitingIn = (id) => threadsOf(id).filter((t) => t.status === "waiting").length
 const machineName = (id) => state.machines.find((m) => m.id === id)?.name ?? "Removed machine"
 
 // --- navigation ---
@@ -68,13 +72,22 @@ function readHash() {
   const [projectID, threadID] = location.hash.slice(1).split("/")
   view = { project: projectID || null, thread: threadID || null }
 }
-const go = (projectID, threadID) => (location.hash = threadID ? `${projectID}/${threadID}` : (projectID ?? ""))
+const hashOf = (projectID, threadID) => (threadID ? `${projectID}/${threadID}` : (projectID ?? ""))
+const go = (projectID, threadID) => (location.hash = hashOf(projectID, threadID))
 
 window.addEventListener("hashchange", () => {
   readHash()
-  app.classList.remove("menu")
+  menu(false)
   render()
 })
+
+/** The list, which covers the page on a phone. */
+function menu(open) {
+  if (app.classList.contains("menu") === open) return
+  app.classList.toggle("menu", open)
+  document.querySelector(open ? "#side [aria-current], #side button" : ".menu-button")?.focus()
+}
+window.addEventListener("keydown", (event) => event.key === "Escape" && !dialog.open && menu(false))
 
 // --- data ---
 
@@ -82,22 +95,61 @@ function connect() {
   source?.close()
   source = new EventSource("/api/events")
   source.addEventListener("state", (event) => {
-    const first = !state
+    const before = state
     state = JSON.parse(event.data)
-    if (first) loadUsage()
-    if (!view.project && state.projects.length) return go(state.projects[0].id)
+    offline(false)
+    if (before) alertUser(before)
+    else loadUsage()
     render()
   })
   source.onerror = () => {
+    offline(true)
     // EventSource hides the reason, so check whether the sign-in expired.
     if (source.readyState === EventSource.CLOSED) api("GET", "/api/state").then(() => setTimeout(connect, 2000), () => {})
   }
+}
+
+/** Says so when the page no longer updates, because everything on it may then be out of date. */
+function offline(lost) {
+  clearTimeout(offline.timer)
+  const bar = document.getElementById("offline")
+  if (!lost) bar.hidden = true
+  // A restart or a short network change repairs itself before anyone needs to know.
+  else if (state) offline.timer = setTimeout(() => (bar.hidden = false), 3000)
+}
+
+const canNotify = "Notification" in window
+
+/** Tells the user what happened while they were looking at something else. */
+function alertUser(before) {
+  if (!canNotify || Notification.permission !== "granted" || (!document.hidden && document.hasFocus())) return
+  const show = (title, body, hash) => {
+    try {
+      const note = new Notification(title, { body, tag: hash })
+      note.onclick = () => {
+        window.focus()
+        location.hash = hash
+        note.close()
+      }
+    } catch {
+      // Android allows these only from a service worker.
+    }
+  }
+  for (const t of state.threads) {
+    if (!["waiting", "failed"].includes(t.status) || before.threads.find((o) => o.id === t.id)?.status === t.status) continue
+    show(t.title, t.status === "waiting" ? "Needs your approval" : "Failed", hashOf(t.projectID, t.id))
+  }
+  for (const p of state.projects)
+    if (!p.busy && before.projects.find((o) => o.id === p.id)?.busy) show(p.name, "The coordinator has replied", p.id)
 }
 
 // --- login ---
 
 function renderLogin() {
   state = null
+  offline(false)
+  document.title = "Switchyard"
+  if (dialog.open) dialog.close()
   frames.clear()
   const password = h("input", { type: "password", autocomplete: "current-password", required: true, id: "password" })
   const error = h("p", { class: "error", role: "alert" })
@@ -130,14 +182,18 @@ function renderLogin() {
 
 function render() {
   if (!state) return
+  // Replaced rather than added, so that the browser's back button is not caught here.
+  if (!view.project && state.projects.length) return location.replace(`#${state.projects[0].id}`)
   if (!app.classList.contains("shell")) {
     app.className = "shell"
     app.replaceChildren(
       h("nav", { id: "side", "aria-label": "Projects and threads" }),
       h("section", { id: "main" }, h("header", { id: "head" }), h("div", { id: "approvals" }), h("div", { id: "stage" })),
-      h("div", { id: "shade", onclick: () => app.classList.remove("menu") }),
+      h("div", { id: "shade", onclick: () => menu(false) }),
     )
   }
+  const waiting = state.threads.filter((t) => t.status === "waiting").length
+  document.title = `${waiting ? `(${waiting}) ` : ""}${thread()?.title ?? project()?.name ?? "Switchyard"}`
   renderSide()
   renderHead()
   renderApprovals()
@@ -149,66 +205,87 @@ const threadRow = (t) =>
     "button",
     {
       class: `row thread ${t.status}`,
+      "data-key": t.id,
       "aria-current": t.id === view.thread ? "page" : null,
-      title: `${LABEL[t.status]} on ${machineName(t.machineID)}`,
+      title: state.machines.length > 1 ? `${t.title} (${machineName(t.machineID)})` : t.title,
       onclick: () => go(t.projectID, t.id),
     },
     h("span", { class: "dot", "aria-hidden": "true" }),
     h("span", { class: "grow" }, t.title),
-    h("small", {}, LABEL[t.status]),
   )
 
 function threadList(p) {
-  const mine = threadsOf(p.id).toSorted((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || b.updated - a.updated)
+  const mine = threadsOf(p.id).toSorted((a, b) => b.updated - a.updated)
+  const group = (status, label) => {
+    const rows = mine.filter((t) => t.status === status)
+    return rows.length > 0 && h("div", { role: "group", "aria-label": label }, h("h3", { "aria-hidden": "true" }, label), rows.map(threadRow))
+  }
   const resolved = mine.filter((t) => t.status === "resolved")
-  // The open thread stays visible, whatever its state.
-  const shown = (t) => t.status !== "resolved" || showResolved || t.id === view.thread
   return h(
     "div",
     { class: "threads" },
-    mine.filter(shown).map(threadRow),
+    ORDER.map((status) => group(status, LABEL[status])),
     resolved.length > 0 &&
-      h("button", { class: "quiet", "aria-expanded": String(showResolved), onclick: () => ((showResolved = !showResolved), renderSide()) }, `${showResolved ? "Hide" : "Show"} ${resolved.length} resolved`),
-    h("button", { class: "quiet", onclick: () => threadDialog(p) }, "New thread"),
+      h(
+        "button",
+        { class: "quiet", "data-key": "resolved", "aria-expanded": String(showResolved), onclick: () => ((showResolved = !showResolved), renderSide()) },
+        `${showResolved ? "Hide" : "Show"} ${resolved.length} resolved`,
+      ),
+    // The open thread stays visible, whatever its state.
+    resolved.filter((t) => showResolved || t.id === view.thread).map(threadRow),
   )
 }
 
 function renderSide() {
   const side = document.getElementById("side")
-  const scroll = side.querySelector(".list")?.scrollTop ?? 0
   const list = h(
     "div",
     { class: "list" },
     state.projects.map((p) => {
-      const waiting = threadsOf(p.id).filter((t) => t.status === "waiting").length
+      const waiting = waitingIn(p.id)
       const open = p.id === view.project
       return h(
         "section",
         {},
         h(
-          "button",
-          { class: `row project${p.busy ? " working" : ""}`, "aria-current": open && !view.thread ? "page" : null, onclick: () => go(p.id) },
-          h("span", { class: "grow" }, p.name),
-          waiting > 0 && h("span", { class: "badge", title: "Waiting on you" }, String(waiting)),
+          "div",
+          { class: "line" },
+          h(
+            "button",
+            { class: "row project", "data-key": p.id, title: p.name, "aria-current": open && !view.thread ? "page" : null, onclick: () => go(p.id) },
+            h("span", { class: "grow" }, p.name),
+            p.busy && h("span", { class: "dot busy", role: "img", "aria-label": "Coordinator is working" }),
+            waiting > 0 && h("span", { class: "badge", "aria-label": `${waiting} waiting for you` }, String(waiting)),
+          ),
+          open && h("button", { class: "quiet add", "data-key": "new-thread", title: "New thread", "aria-label": `New thread in ${p.name}`, onclick: () => threadDialog(p) }, "+"),
         ),
         open && threadList(p),
       )
     }),
   )
-  side.replaceChildren(
+  const nodes = [
     h("h1", {}, "Switchyard"),
-    h("button", { onclick: () => projectDialog() }, "New project"),
+    h("button", { "data-key": "new-project", onclick: () => projectDialog() }, "New project"),
     list,
     usageNode(),
     h(
       "div",
       { class: "foot" },
-      h("button", { class: "row", "aria-current": view.project === "opencode" ? "page" : null, onclick: () => go("opencode") }, "OpenCode"),
-      h("button", { class: "row", onclick: machinesDialog }, "Machines"),
-      h("button", { class: "row", onclick: () => attempt(() => api("POST", "/api/logout")).then(() => location.reload()) }, "Sign out"),
+      canNotify && Notification.permission === "default" && h("button", { class: "row", "data-key": "notify", onclick: () => Notification.requestPermission().then(render) }, "Turn on notifications"),
+      h("button", { class: "row", "data-key": "opencode", "aria-current": view.project === "opencode" ? "page" : null, onclick: () => go("opencode") }, "OpenCode"),
+      h("button", { class: "row", "data-key": "machines", onclick: machinesDialog }, "Machines"),
+      h("button", { class: "row", "data-key": "sign-out", onclick: () => attempt(() => api("POST", "/api/logout")).then(() => location.reload()) }, "Sign out"),
     ),
-  )
+  ]
+  // Updates arrive all the time. Replacing nodes that look the same would drop a click or the keyboard's place.
+  const look = nodes.map((node) => node.outerHTML).join("")
+  if (look === renderSide.look && side.firstChild) return
+  renderSide.look = look
+  const scroll = side.querySelector(".list")?.scrollTop ?? 0
+  const focused = side.contains(document.activeElement) && document.activeElement.dataset.key
+  side.replaceChildren(...nodes)
   list.scrollTop = scroll
+  if (focused) side.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true })
 }
 
 // --- plan usage ---
@@ -220,7 +297,7 @@ async function loadUsage() {
   if (!state || document.hidden) return
   // Not being signed in to a plan, or being offline, only means there is nothing to show.
   usage = (await api("GET", "/api/usage").catch(() => null))?.go ?? null
-  document.getElementById("usage")?.replaceWith(usageNode())
+  if (state && document.getElementById("side")) renderSide()
 }
 setInterval(loadUsage, 60_000)
 document.addEventListener("visibilitychange", loadUsage)
@@ -229,25 +306,25 @@ const until = (time) => {
   const minutes = Math.max(1, Math.round((time - Date.now()) / 60_000))
   if (minutes < 60) return `${minutes} min`
   const hours = Math.round(minutes / 60)
-  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`
+  return hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} d`
 }
 
 function usageNode() {
   return h(
     "div",
     { id: "usage" },
-    usage && h("h3", {}, "OpenCode Go usage"),
+    usage && h("div", {}, h("h3", {}, "OpenCode Go"), h("small", {}, "Resets in")),
     usage &&
       METERS.map(([key, label]) => {
         const { percent, limited, resetsAt } = usage[key]
         const used = Math.round(percent)
         return h(
           "label",
-          { class: limited || used >= 90 ? "high" : "", title: `Resets in ${until(resetsAt)}` },
+          { class: limited || used >= 90 ? "high" : "", title: `${label}: ${limited ? "limit reached" : `${used}% used`}, resets in ${until(resetsAt)}` },
           h("span", {}, label),
           h("progress", { max: 100, value: used }),
-          h("span", {}, `${used}%`),
-          h("small", {}, limited ? `Limit reached. Resets in ${until(resetsAt)}` : `Resets in ${until(resetsAt)}`),
+          h("span", {}, limited ? "Full" : `${used}%`),
+          h("small", {}, until(resetsAt)),
         )
       }),
   )
@@ -263,18 +340,25 @@ function renderHead() {
   // Kept across updates so that a recording is not cut off.
   if (speak.key !== key) speak = { key, button: key && voiceButton(`${base}/messages`) }
   const about = t
-    ? [LABEL[t.status], machineName(t.machineID), t.branch].filter(Boolean).join(", ")
+    ? [LABEL[t.status], state.machines.length > 1 && machineName(t.machineID), t.branch].filter(Boolean).join(", ")
     : p
       ? (p.error ?? (p.busy ? "Coordinator is working" : "Coordinator"))
-      : view.project === "opencode" && "Sessions started here run outside your projects, without the safety check"
+      : view.project === "opencode" && "All sessions. New ones you start here run without the safety check."
   const head = document.getElementById("head")
+  // Phones do not show the list, so its menu says when another thread is waiting.
+  const elsewhere = state.threads.filter((o) => o.status === "waiting" && o !== t).length
   const parts = [
-    h("button", { class: "menu-button", "aria-label": "Projects and threads", onclick: () => app.classList.toggle("menu") }, "Menu"),
+    h(
+      "button",
+      { class: "menu-button", "aria-label": `Projects and threads${elsewhere ? `, ${elsewhere} waiting for you` : ""}`, "aria-expanded": String(app.classList.contains("menu")), onclick: () => menu(true) },
+      "Menu",
+      elsewhere > 0 && h("span", { class: "badge" }, String(elsewhere)),
+    ),
     h("div", { class: "title" }, h("h2", {}, t?.title ?? p?.name ?? (view.project === "opencode" ? "OpenCode" : "Switchyard")), about && h("p", { class: p?.error && !t ? "error" : "" }, about)),
     speak.button,
     busy && h("button", { onclick: () => attempt(() => api("POST", `${base}/stop`)) }, "Stop"),
     t && ["review", "failed", "stopped"].includes(t.status) && h("button", { onclick: () => attempt(() => api("POST", `${base}/resolve`)) }, "Resolve"),
-    p && !t && h("button", { onclick: () => contextDialog(p) }, "Project"),
+    p && !t && h("button", { onclick: () => contextDialog(p) }, "Settings"),
   ].filter(Boolean)
   // Moving the voice button would drop its focus, so only what is around it is replaced.
   if (speak.button?.parentElement === head) {
@@ -302,7 +386,6 @@ function renderApprovals() {
   )
 }
 
-/** The conversation itself is OpenCode's own interface, opened on the right session. */
 /**
  * OpenCode draws its first frames at a lower resolution, which looks blurry on sharp screens.
  * Keep its page covered until it draws at the screen's own resolution. Never wait long for that:
@@ -331,6 +414,7 @@ function showWhenSharp(frame) {
   }, 30)
 }
 
+/** The conversation itself is OpenCode's own interface, opened on the right session. */
 function renderStage() {
   const stage = document.getElementById("stage")
   const p = project()
@@ -380,7 +464,11 @@ function renderStage() {
         : t
           ? [h("h2", {}, t.status === "queued" ? "Waiting to start" : t.status === "failed" ? "This thread could not start" : "Starting"), h("p", {}, t.report ?? "Its own copy of the project is being made.")]
           : view.thread || (view.project && !p)
-            ? [h("h2", {}, "Not found"), h("p", {}, "It may have been removed.")]
+            ? [
+                h("h2", {}, "Not found"),
+                h("p", {}, "It may have been removed."),
+                (p || state.projects.length > 0) && h("button", { onclick: () => go((p ?? state.projects[0]).id) }, `Open ${(p ?? state.projects[0]).name}`),
+              ].filter(Boolean)
             : [
                 h("h2", {}, "Start a project"),
                 h("p", {}, "Give it a name, then tell the coordinator what you want done. It splits the work into threads and reports back."),
@@ -515,17 +603,33 @@ function openDialog(title, fields, action, submit) {
   if (!dialog.open) dialog.showModal()
 }
 
+dialog.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && event.target.matches("textarea")) event.target.form?.requestSubmit()
+})
+dialog.addEventListener("cancel", (event) => {
+  const typed = [...dialog.querySelectorAll("textarea")].some((area) => area.value.trim() && area.value !== area.defaultValue)
+  if (typed && !confirm("Discard what you wrote?")) event.preventDefault()
+})
+
 const machineSelect = (selected) =>
   h("select", { name: "machineID" }, state.machines.map((m) => h("option", { value: m.id, selected: m.id === selected }, m.name)))
 
-function modelInput(name, value) {
-  return h("input", { name, value, list: "models", spellcheck: false })
-}
+const modelSelect = (name, value) => h("select", { name, class: "model" }, h("option", { value }, value))
 
-async function loadModels(list) {
-  const models = await api("GET", "/api/machines/local/models").catch(() => [])
-  models.sort((a, b) => b.id.startsWith("opencode-go/") - a.id.startsWith("opencode-go/") || a.id.localeCompare(b.id))
-  list.replaceChildren(...models.map((m) => h("option", { value: m.id }, m.name)))
+/** Fills the model menus, the user's OpenCode plan first. */
+async function loadModels(selects) {
+  const models = await attempt(() => api("GET", "/api/machines/local/models"))
+  if (!models) return
+  const groups = Object.groupBy(models.toSorted((a, b) => a.name.localeCompare(b.name)), (m) => m.id.split("/")[0])
+  const names = Object.keys(groups).sort((a, b) => (b === "opencode-go") - (a === "opencode-go") || a.localeCompare(b))
+  for (const select of selects) {
+    const current = select.value
+    select.replaceChildren(
+      ...(models.some((m) => m.id === current) ? [] : [h("option", { value: current }, current)]),
+      ...names.map((name) => h("optgroup", { label: name === "opencode-go" ? "OpenCode Go" : name }, groups[name].map((m) => h("option", { value: m.id }, m.name)))),
+    )
+    select.value = current
+  }
 }
 
 /** A menu of folders to choose from, so nobody has to know a path. */
@@ -559,7 +663,7 @@ function folderField() {
 
 function projectDialog(p) {
   const d = p ?? state.defaults
-  const models = h("datalist", { id: "models" })
+  const models = [modelSelect("coordinatorModel", d.coordinatorModel), modelSelect("threadModel", d.threadModel)]
   const folder = !p && folderField()
   const machine = !p && state.machines.length > 1 && machineSelect("local")
   if (machine) machine.onchange = () => folder.load(machine.value)
@@ -570,12 +674,12 @@ function projectDialog(p) {
       machine && field("Machine", machine),
       folder && folder.node,
       h(
-        "details",
-        { class: "more", open: Boolean(p) },
-        h("summary", {}, "More options"),
+        p ? "div" : "details",
+        { class: p ? "all" : "more" },
+        !p && h("summary", {}, "More options"),
         field("Instructions", h("textarea", { name: "instructions", rows: 4, maxLength: 16000, value: p?.instructions ?? "" }), "Given to the coordinator and every new thread."),
-        field("Coordinator model", modelInput("coordinatorModel", d.coordinatorModel)),
-        field("Thread model", modelInput("threadModel", d.threadModel)),
+        field("Coordinator model", models[0]),
+        field("Thread model", models[1]),
         field(
           "Commands",
           h(
@@ -587,7 +691,6 @@ function projectDialog(p) {
           "In auto mode a safety check lets ordinary commands run and asks you about risky ones. It can make mistakes.",
         ),
       ),
-      models,
     ],
     p ? "Save" : "Create project",
     async ({ folder: choice, ...values }) => {
@@ -607,11 +710,13 @@ function threadDialog(p) {
   openDialog(
     "New thread",
     [
-      field("Title", h("input", { name: "title", required: true, maxLength: 120 })),
-      field("Task", h("textarea", { name: "brief", rows: 6, required: true }), "The thread does not see the coordinator's conversation."),
+      field("Task", h("textarea", { name: "brief", rows: 6, required: true }), "Include what it needs to know. It does not see the coordinator's conversation."),
+      field("Title (optional)", h("input", { name: "title", maxLength: 120, placeholder: "The start of the task" })),
     ],
     "Start thread",
-    async (values) => {
+    async ({ title, brief }) => {
+      const start = brief.trim().split("\n")[0]
+      const values = { brief, title: title.trim() || (start.length > 60 ? `${start.slice(0, 57)}...` : start) }
       const { id } = await api("POST", `/api/projects/${p.id}/threads`, values)
       go(p.id, id)
     },
@@ -626,8 +731,13 @@ function machineDialog() {
       field("Name", h("input", { name: "name", required: true, maxLength: 80 })),
       field("Address", h("input", { name: "url", required: true, type: "url", placeholder: "https://worker.example.com" })),
       field("OpenCode password", h("input", { name: "password", type: "password", required: true, autocomplete: "off" })),
-      field("Access client ID", h("input", { name: "clientID", autocomplete: "off" }), "Optional. A Cloudflare Access service token, if the address is behind Access."),
-      field("Access client secret", h("input", { name: "clientSecret", type: "password", autocomplete: "off" })),
+      h(
+        "details",
+        { class: "more" },
+        h("summary", {}, "Behind Cloudflare Access"),
+        field("Client ID", h("input", { name: "clientID", autocomplete: "off" }), "From an Access service token."),
+        field("Client secret", h("input", { name: "clientSecret", type: "password", autocomplete: "off" })),
+      ),
     ],
     "Add machine",
     ({ clientID, clientSecret, ...values }) =>
@@ -662,9 +772,22 @@ function contextDialog(p) {
           }),
         )
       : h("p", { class: "hint" }, "The coordinator saves lasting decisions here."),
-    h("div", { class: "actions" }, h("button", { onclick: () => dialog.close() }, "Close"), h("button", { class: "primary", onclick: () => projectDialog(p) }, "Edit project")),
+    h(
+      "div",
+      { class: "actions" },
+      h("button", { class: "danger", onclick: () => attempt(() => removeProject(p)) }, "Remove project"),
+      h("button", { autofocus: true, onclick: () => dialog.close() }, "Close"),
+      h("button", { class: "primary", onclick: () => projectDialog(p) }, "Edit"),
+    ),
   )
   if (!dialog.open) dialog.showModal()
+}
+
+async function removeProject(p) {
+  if (!confirm(`Remove ${p.name} from Switchyard? Its folder, its branches and the conversations in OpenCode are kept.`)) return
+  await api("DELETE", `/api/projects/${p.id}`)
+  dialog.close()
+  location.replace("#")
 }
 
 function machinesDialog() {
