@@ -11,6 +11,7 @@ This is an independent project, not affiliated with Anthropic or OpenCode. It is
 - **Coordinator:** one long conversation per project. It can start, message, read, stop and resolve threads, and it is woken when a thread reports back.
 - **Threads:** separate OpenCode sessions. In a git repository, each gets its own worktree and branch. You can open any thread and talk to it directly.
 - **OpenCode's own interface:** every conversation opens in it, with live thinking and tool calls, pictures and files, changes, terminals and model choice.
+- **Alerts:** the tab title, and notifications if you turn them on, tell you when a thread needs you or the coordinator has replied.
 - **Plan usage:** see how much of your OpenCode Go allowance is used and when it resets.
 - **Shared context:** project instructions and memory reach the coordinator and every thread.
 - **Approvals:** in auto mode, the default, a safety check lets ordinary commands run and asks you about risky ones. Choose "Ask me first" for a project to approve each one yourself. The coordinator never can.
