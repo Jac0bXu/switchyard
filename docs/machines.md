@@ -2,7 +2,11 @@
 
 A machine is any computer running `opencode serve` that Switchyard can reach. Switchyard connects to it; the machine never needs to reach Switchyard. Each machine needs git, the project's folder and its own OpenCode sign-in or key.
 
-Use the same OpenCode version as Switchyard (see `package.json`).
+Use the same OpenCode version as Switchyard (see `package.json`):
+
+```bash
+npm install -g @opencode/cli@2.6.6
+```
 
 ## Another computer
 

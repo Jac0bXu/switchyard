@@ -10,9 +10,15 @@ export class Store {
     this.dir = dir
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     this.file = path.join(dir, "state.json")
-    this.data = fs.existsSync(this.file)
-      ? { ...structuredClone(EMPTY), ...JSON.parse(fs.readFileSync(this.file, "utf8")) }
-      : structuredClone(EMPTY)
+    this.data = structuredClone(EMPTY)
+    if (!fs.existsSync(this.file)) return
+    try {
+      Object.assign(this.data, JSON.parse(fs.readFileSync(this.file, "utf8")))
+    } catch (error) {
+      // Starting empty would hide the projects and then overwrite them.
+      throw new Error(`${this.file} is damaged (${error.message}). The version from the last start is in ${this.file}.bak.`)
+    }
+    fs.copyFileSync(this.file, `${this.file}.bak`)
   }
 
   save() {

@@ -11,6 +11,10 @@ const FILES = {
   "/": ["index.html", "text/html; charset=utf-8"],
   "/app.js": ["app.js", "text/javascript; charset=utf-8"],
   "/style.css": ["style.css", "text/css; charset=utf-8"],
+  "/icon.svg": ["icon.svg", "image/svg+xml"],
+  "/icon-192.png": ["icon-192.png", "image/png"],
+  "/icon-512.png": ["icon-512.png", "image/png"],
+  "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
 }
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000
 const SECURITY_HEADERS = {
@@ -102,7 +106,7 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
     ["GET", "/api/threads/:id/diff", ({ id }) => {
       const thread = hub.thread(id)
       if (!thread.isolated) throw new UserError("Changes can be shown only for threads with their own worktree")
-      return hub.machine(thread.machineID).diff(thread.directory)
+      return hub.machine(thread.machineID).diff(thread.directory, thread.from)
     }],
     ["POST", "/api/threads/:id/permissions/:request", ({ id, request }, { decision }) =>
       hub.decide(id, request, decision)],
@@ -142,6 +146,8 @@ export function createApp({ hub, password, sessionKey, toolToken }) {
     while (failures[0] < cutoff) failures.shift()
     if (failures.length >= 10) throw new UserError("Too many attempts. Wait a minute and try again.", 429)
     const { password: given } = await readJSON(req, 10_000)
+    // Others may have failed while this one was being read.
+    if (failures.length >= 10) throw new UserError("Too many attempts. Wait a minute and try again.", 429)
     if (typeof given !== "string" || !same(given, password)) {
       failures.push(Date.now())
       throw new UserError("Wrong password", 401)

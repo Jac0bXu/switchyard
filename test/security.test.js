@@ -79,7 +79,7 @@ test("the coordinator must check in with the user after its budget", async () =>
   await assert.rejects(attempt(), /ask the user/, "a thread's report does not count as the user")
   hub.local.messages = async () => [{ id: "msg_3", type: "user" }, report]
   await assert.rejects(attempt(), /not found/, "a message from another app renews the budget")
-  assert.equal(project.budgetUsed, 1)
+  assert.equal(project.budgetUsed, 0, "a call that starts nothing costs nothing")
   hub.store.data.projects.pop()
 })
 

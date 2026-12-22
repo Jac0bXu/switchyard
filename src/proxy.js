@@ -1,5 +1,6 @@
 import http from "node:http"
 import https from "node:https"
+import { MachineError } from "./machine.js"
 
 /**
  * OpenCode's own web interface, served at /opencode/<machine>/ behind Switchyard's sign-in. The browser never gets
@@ -26,7 +27,7 @@ export function matchProxy(url) {
 const target = (hub, { machineID, path, search, api }) => {
   const machine = hub.machine(machineID)
   const server = api ? machine : hub.local
-  if (!server.url) throw Object.assign(new Error("OpenCode is starting"), { status: 503 })
+  if (!server.url) throw new MachineError("OpenCode is starting", 503)
   return { url: new URL(server.url + path + search), headers: server.auth() }
 }
 

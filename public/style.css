@@ -3,17 +3,18 @@
   --bg: light-dark(#fafafa, #080808);
   --panel: light-dark(#ffffff, #151515);
   --line: light-dark(#e5e5e5, #2b2b2b);
+  --edge: light-dark(#8c8c94, #6c6c76);
   --text: light-dark(#1b1b1f, #ececf0);
   --muted: light-dark(#62626c, #9c9ca8);
   --accent: light-dark(#2f5fd0, #86a8ff);
   --on-accent: light-dark(#ffffff, #0f1830);
-  --tint: light-dark(#ececec, #242424);
+  --tint: light-dark(#e4e4e7, #2c2c30);
   --good: light-dark(#23733f, #7cc894);
   --warn: light-dark(#8a5300, #efb35c);
   --bad: light-dark(#b3322a, #f28b82);
   font: 14px/1.5 system-ui, sans-serif;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 body { margin: 0; background: var(--bg); color: var(--text); }
 h1, h2, h3, h4, p, ul, ol { margin: 0; }
 h1 { font-size: 1.1rem; }
@@ -27,7 +28,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.quiet { background: none; border-color: transparent; color: var(--muted); padding-inline: 6px; }
 button.quiet:hover { color: var(--text); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-input, textarea, select { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+input, textarea, select { width: 100%; background: var(--bg); border: 1px solid var(--edge); border-radius: 6px; padding: 8px 10px; }
 textarea { resize: vertical; }
 pre { margin: 0; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 360px; font-size: 0.85rem; }
 code { font-family: ui-monospace, monospace; font-size: 0.9em; }
@@ -36,6 +37,7 @@ a { color: var(--accent); }
 .error { color: var(--bad); }
 .ok { color: var(--good); }
 .path { font-family: ui-monospace, monospace; font-size: 0.85rem; overflow-wrap: anywhere; }
+button.danger { color: var(--bad); margin-right: auto; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 
 .login { min-height: 100dvh; display: grid; place-items: center; padding: 16px; }
@@ -47,9 +49,10 @@ a { color: var(--accent); }
 .list { flex: 1; min-height: 0; overflow: auto; }
 #usage:empty { display: none; }
 #usage { display: grid; gap: 6px; padding: 10px 8px 0; border-top: 1px solid var(--line); }
-#usage label { display: grid; grid-template-columns: 52px minmax(0, 1fr) 36px; align-items: center; gap: 0 8px; font-size: 0.85rem; }
-#usage label span:last-of-type { text-align: right; }
-#usage small { grid-column: 2 / -1; font-size: 0.78rem; }
+#usage > div { display: flex; justify-content: space-between; align-items: baseline; }
+#usage label { display: grid; grid-template-columns: 50px minmax(0, 1fr) 34px 42px; align-items: center; gap: 8px; font-size: 0.85rem; }
+#usage label > :nth-child(n + 3) { text-align: right; }
+#usage small { font-size: 0.8rem; }
 progress { width: 100%; height: 6px; appearance: none; border: 0; border-radius: 3px; background: var(--tint); overflow: hidden; }
 progress::-webkit-progress-bar { background: var(--tint); }
 progress::-webkit-progress-value { background: var(--accent); }
@@ -60,14 +63,20 @@ progress::-moz-progress-bar { background: var(--accent); }
 .row { width: 100%; display: flex; align-items: center; gap: 8px; text-align: left; background: none; border-color: transparent; padding: 6px 8px; }
 .row:hover { background: var(--tint); border-color: transparent; }
 .row[aria-current] { background: var(--tint); }
-.row small { flex: none; }
+.line { display: flex; }
+.line .row { flex: 1; min-width: 0; }
+.add { font-size: 1.2rem; line-height: 1; padding-inline: 10px; }
 .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project { font-weight: 600; }
-.threads { display: grid; grid-template-columns: minmax(0, 1fr); margin: 2px 0 10px; padding-left: 8px; }
+.threads { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin: 4px 0 14px; }
+.threads h3 { font-size: 0.78rem; font-weight: 500; padding: 2px 8px; }
 .threads .quiet { justify-self: start; padding-left: 8px; }
 .badge { background: var(--warn); color: var(--bg); border-radius: 9px; padding: 0 7px; font-size: 0.8rem; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
-.working .dot { background: var(--accent); }
+.working .dot, .dot.busy { background: var(--accent); }
+.working .dot, .dot.busy { animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
 .waiting .dot { background: var(--warn); }
 .failed .dot { background: var(--bad); }
 .review .dot { background: var(--good); }
@@ -79,6 +88,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 #head .title p:not(.error) { color: var(--muted); }
 #head .title p { font-size: 0.85rem; }
 .menu-button { display: none; }
+.menu-button .badge { margin-left: 6px; }
+#offline { position: fixed; inset: auto 0 0; z-index: 3; pointer-events: none; padding: 6px 12px; text-align: center; background: var(--warn); color: var(--bg); }
 #approvals:not(:empty) { max-height: 45%; overflow: auto; padding: 10px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
 .approval { display: grid; gap: 8px; border: 1px solid var(--warn); border-radius: 8px; padding: 12px; background: var(--panel); }
 .approval pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; }
@@ -101,17 +112,37 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 dialog form, .field { display: grid; gap: 14px; }
 .field { gap: 4px; }
 .field > span { font-weight: 600; font-size: 0.9rem; }
+.all { display: grid; gap: 14px; }
 .more summary { color: var(--muted); }
 .more[open] { display: grid; gap: 14px; }
 .more .field { margin-top: 14px; }
 [hidden] { display: none !important; }
-#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(560px, 90vw); background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; visibility: hidden; }
-#toast.show { visibility: visible; }
+#toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); max-width: min(560px, 90vw); background: var(--text); color: var(--bg); padding: 10px 16px; border: 0; border-radius: 8px; margin: 0; inset-block-start: auto; inset-inline-end: auto; }
 
 dialog > h3 { margin-top: 14px; }
+dialog > h2 { margin-bottom: 10px; }
+dialog > pre { margin: 10px 0; }
+dialog form > .actions { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 12px 20px 20px; background: var(--panel); }
 dialog > .actions { margin-top: 16px; }
 
-@media (max-width: 800px) {
+/* Phones on their side, and pages zoomed far in. */
+@media (max-height: 560px) {
+  #side { overflow: auto; }
+  .list { flex: none; overflow: visible; }
+  #head { padding-block: 4px; }
+  #approvals:not(:empty) { padding: 6px 12px; }
+  .approval { padding: 6px 10px; }
+  /* OpenCode shows the command too. */
+  .approval pre, .approval .hint { display: none; }
+}
+@media (pointer: coarse) {
+  button { min-height: 44px; }
+  summary { padding-block: 11px; }
+  .add { min-width: 44px; }
+  /* Below 16px iOS zooms in on the field. */
+  input, textarea, select { font-size: 16px; }
+}
+@media (max-width: 800px), (max-height: 500px) {
   .shell { grid-template-columns: minmax(0, 1fr); }
   .menu-button { display: block; }
   #side { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); z-index: 2; visibility: hidden; }
